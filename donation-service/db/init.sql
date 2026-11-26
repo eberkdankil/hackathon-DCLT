@@ -1,3 +1,5 @@
+-- Schema do donation-service. Idempotente: pode ser reaplicado em bancos existentes.
+
 CREATE TABLE IF NOT EXISTS donations (
     id SERIAL PRIMARY KEY,
     ngo_id INT NOT NULL,
@@ -6,3 +8,26 @@ CREATE TABLE IF NOT EXISTS donations (
     status VARCHAR(20) NOT NULL, -- Ex: APPROVED, PENDING
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Fase 1: idempotência (Idempotency-Key) e consultas por ONG
+ALTER TABLE donations ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(100);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_donations_idempotency_key ON donations (idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_donations_ngo_id ON donations (ngo_id);
+
+-- Fase 1: Transactional Outbox — eventos gravados na mesma transação da doação
+-- e publicados no SQS pelo relay (at-least-once).
+CREATE TABLE IF NOT EXISTS donation_outbox (
+    id BIGSERIAL PRIMARY KEY,
+    event_id UUID NOT NULL UNIQUE,
+    event_type VARCHAR(50) NOT NULL,
+    payload JSONB NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    last_error TEXT,
+    next_attempt_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    published_at TIMESTAMP WITH TIME ZONE
+);
+
+CREATE INDEX IF NOT EXISTS idx_donation_outbox_pending
+    ON donation_outbox (next_attempt_at, id)
+    WHERE published_at IS NULL;

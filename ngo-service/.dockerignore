@@ -1,0 +1,11 @@
+.env
+.env.*
+Dockerfile
+.dockerignore
+db/
+*.md
+__pycache__/
+*.pyc
+.venv/
+venv/
+tests/

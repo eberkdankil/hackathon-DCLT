@@ -1,74 +1,208 @@
-import os
-import sys
-import psycopg2
-from psycopg2.extras import RealDictCursor
-from psycopg2.pool import SimpleConnectionPool
-from flask import Flask, request, jsonify
-from dotenv import load_dotenv
+"""ngo-service: cadastro de ONGs parceiras (Flask + PostgreSQL + cache Redis)."""
 import logging
+import os
+import time
+import uuid
+from contextlib import contextmanager
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
-log = logging.getLogger(__name__)
+import psycopg2
+from dotenv import load_dotenv
+from flask import Flask, g, jsonify, request
+from psycopg2.extras import RealDictCursor
+from psycopg2.pool import PoolError, ThreadedConnectionPool
+from werkzeug.exceptions import HTTPException
 
-load_dotenv()
+from cache import build_cache
+from logging_config import configure_logging
+from validation import validate_ngo
 
-app = Flask(__name__)
+log = logging.getLogger("ngo-service")
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    log.critical("Erro: DATABASE_URL não definida.")
-    sys.exit(1)
+NGO_TTL = 300  # segundos
+LIST_TTL = 30
+LIST_KEY = "ngo:list"
+DEFAULT_LIMIT, MAX_LIMIT = 100, 500
+QUIET_PATHS = {"/health", "/healthz", "/readyz"}
 
-try:
-    pool = SimpleConnectionPool(1, 10, dsn=DATABASE_URL)
-    log.info("Pool de conexões com o PostgreSQL (ngo-service) inicializado.")
-except Exception as e:
-    log.critical(f"Erro ao conectar ao PostgreSQL: {e}")
-    sys.exit(1)
 
-@app.route('/health')
-def health():
-    return jsonify({"status": "ok", "service": "ngo-service"})
+def build_pool():
+    dsn = os.getenv("DATABASE_URL")
+    if not dsn:
+        raise RuntimeError("DATABASE_URL não definida")
+    # minconn=0: o processo sobe mesmo com o banco fora; o /readyz reporta o estado.
+    return ThreadedConnectionPool(0, int(os.getenv("DB_MAX_CONNS", "10")), dsn=dsn, connect_timeout=3)
 
-@app.route('/ngos', methods=['POST'])
-def create_ngo():
-    data = request.get_json()
-    if not data or not all(k in data for k in ('name', 'email', 'cause', 'city')):
-        return jsonify({"error": "Campos obrigatórios ausentes"}), 400
-    
-    conn = pool.getconn()
-    try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+
+def ngo_key(ngo_id):
+    return f"ngo:{ngo_id}"
+
+
+def serialize(row):
+    data = dict(row)
+    if data.get("created_at") is not None:
+        data["created_at"] = data["created_at"].isoformat()
+    return data
+
+
+def error(message, status, details=None):
+    body = {"error": message}
+    if details:
+        body["details"] = details
+    return jsonify(body), status
+
+
+def create_app(pool=None, cache=None):
+    load_dotenv()
+    configure_logging("ngo-service")
+
+    app = Flask(__name__)
+    app.json.ensure_ascii = False
+    app.json.sort_keys = False
+
+    pool = pool if pool is not None else build_pool()
+    cache = cache if cache is not None else build_cache(os.getenv("REDIS_URL"))
+
+    @contextmanager
+    def connection():
+        """Empresta uma conexão do pool; descarta conexões quebradas."""
+        conn = pool.getconn()
+        broken = False
+        try:
+            yield conn
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            broken = True
+            raise
+        except Exception:
+            try:
+                conn.rollback()
+            except psycopg2.Error:
+                broken = True
+            raise
+        finally:
+            pool.putconn(conn, close=broken or bool(getattr(conn, "closed", 0)))
+
+    # --- request-id + log de acesso ---
+    @app.before_request
+    def _start():
+        g.start = time.perf_counter()
+        g.request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+
+    @app.after_request
+    def _finish(response):
+        response.headers["X-Request-ID"] = g.get("request_id", "")
+        level = logging.DEBUG if request.path in QUIET_PATHS else logging.INFO
+        log.log(level, "request", extra={
+            "method": request.method,
+            "path": request.path,
+            "route": request.url_rule.rule if request.url_rule else None,
+            "status": response.status_code,
+            "duration_ms": round((time.perf_counter() - g.get("start", time.perf_counter())) * 1000, 2),
+            "request_id": g.get("request_id"),
+        })
+        return response
+
+    # --- erros sempre em JSON ---
+    @app.errorhandler(HTTPException)
+    def _http_error(e):
+        return error(e.description or e.name, e.code)
+
+    @app.errorhandler(PoolError)
+    def _pool_exhausted(e):
+        log.warning("pool de conexões esgotado", extra={"request_id": g.get("request_id")})
+        return error("Serviço sobrecarregado, tente novamente", 503)
+
+    @app.errorhandler(psycopg2.OperationalError)
+    def _db_unavailable(e):
+        log.error("banco de dados indisponível", extra={"error": str(e), "request_id": g.get("request_id")})
+        return error("Banco de dados indisponível", 503)
+
+    @app.errorhandler(Exception)
+    def _unexpected(e):
+        log.exception("erro inesperado", extra={"request_id": g.get("request_id")})
+        return error("Erro interno", 500)
+
+    # --- health ---
+    @app.get("/health")
+    @app.get("/healthz")
+    def health():
+        return jsonify({"status": "ok", "service": "ngo-service"})
+
+    @app.get("/readyz")
+    def ready():
+        try:
+            with connection() as conn, conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            return jsonify({"status": "ready", "database": "up"})
+        except Exception as e:  # noqa: BLE001 - qualquer falha = não pronto
+            log.warning("readiness falhou", extra={"error": str(e)})
+            return jsonify({"status": "unavailable", "database": "down"}), 503
+
+    # --- ONGs ---
+    @app.post("/ngos")
+    def create_ngo():
+        data = request.get_json(silent=True)
+        if data is None:
+            return error("Payload inválido: envie um JSON", 400)
+        clean, errors = validate_ngo(data)
+        if errors:
+            return error("Dados inválidos", 422, errors)
+
+        try:
+            with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "INSERT INTO ngos (name, email, cause, city) VALUES (%s, %s, %s, %s) RETURNING *",
+                    (clean["name"], clean["email"], clean["cause"], clean["city"]),
+                )
+                ngo = serialize(cur.fetchone())
+                conn.commit()
+        except psycopg2.IntegrityError:
+            return error("E-mail já cadastrado", 409)
+
+        cache.delete(LIST_KEY)
+        log.info("ONG criada", extra={"ngo_id": ngo["id"], "request_id": g.request_id})
+        return jsonify(ngo), 201
+
+    @app.get("/ngos")
+    def list_ngos():
+        try:
+            limit = int(request.args.get("limit", DEFAULT_LIMIT))
+            before = int(request.args.get("before", 0))
+        except ValueError:
+            return error("limit e before devem ser inteiros", 400)
+        if not 1 <= limit <= MAX_LIMIT or before < 0:
+            return error(f"limit deve estar entre 1 e {MAX_LIMIT}; before >= 0", 400)
+
+        use_cache = not request.args  # só a consulta padrão é cacheada
+        if use_cache and (cached := cache.get(LIST_KEY)) is not None:
+            return jsonify(cached), 200
+
+        with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "INSERT INTO ngos (name, email, cause, city) VALUES (%s, %s, %s, %s) RETURNING *",
-                (data['name'], data['email'], data['cause'], data['city'])
+                "SELECT * FROM ngos WHERE (%s = 0 OR id < %s) ORDER BY id DESC LIMIT %s",
+                (before, before, limit),
             )
-            new_ngo = cur.fetchone()
-            conn.commit()
-            return jsonify(new_ngo), 201
-    except psycopg2.IntegrityError:
-        conn.rollback()
-        return jsonify({"error": "E-mail já cadastrado"}), 409
-    except Exception as e:
-        conn.rollback()
-        log.error(f"Erro ao criar ONG: {e}")
-        return jsonify({"error": "Erro interno"}), 500
-    finally:
-        pool.putconn(conn)
+            ngos = [serialize(r) for r in cur.fetchall()]
 
-@app.route('/ngos', methods=['GET'])
-def get_ngos():
-    conn = pool.getconn()
-    try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT * FROM ngos ORDER BY id DESC")
-            return jsonify(cur.fetchall()), 200
-    except Exception as e:
-        log.error(f"Erro ao buscar ONGs: {e}")
-        return jsonify({"error": "Erro interno"}), 500
-    finally:
-        pool.putconn(conn)
+        if use_cache:
+            cache.set(LIST_KEY, ngos, LIST_TTL)
+        response = jsonify(ngos)
+        if len(ngos) == limit:
+            response.headers["X-Next-Before"] = str(ngos[-1]["id"])
+        return response, 200
 
-if __name__ == '__main__':
-    port = int(os.getenv("PORT", 8081))
-    app.run(host='0.0.0.0', port=port)
+    @app.get("/ngos/<int:ngo_id>")
+    def get_ngo(ngo_id):
+        if (cached := cache.get(ngo_key(ngo_id))) is not None:
+            return jsonify(cached), 200
+
+        with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT * FROM ngos WHERE id = %s", (ngo_id,))
+            row = cur.fetchone()
+        if row is None:
+            return error("ONG não encontrada", 404)
+
+        ngo = serialize(row)
+        cache.set(ngo_key(ngo_id), ngo, NGO_TTL)
+        return jsonify(ngo), 200
+
+    return app

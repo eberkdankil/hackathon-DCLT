@@ -1,0 +1,7 @@
+.env
+.env.*
+Dockerfile
+.dockerignore
+db/
+*.md
+donation-service
