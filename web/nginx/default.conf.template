@@ -1,0 +1,84 @@
+# Gateway da SolidaryTech: serve o front-end e faz proxy das APIs na mesma origem.
+# Mesma origem = sem CORS e o navegador consegue ler o header Server-Timing.
+#
+# Variáveis (substituídas pelo entrypoint do nginx via envsubst):
+#   NGO_UPSTREAM, DONATION_UPSTREAM, VOLUNTEER_UPSTREAM, WORKER_UPSTREAM
+#   NGINX_LOCAL_RESOLVERS (preenchida automaticamente a partir de /etc/resolv.conf)
+
+# Mantém o X-Request-ID recebido ou gera um novo.
+map $http_x_request_id $solidary_request_id {
+    default $http_x_request_id;
+    ""      $request_id;
+}
+
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+    server_tokens off;
+
+    # Resolução de DNS em tempo de requisição: o gateway sobe mesmo com um serviço fora
+    # do ar e volta a encaminhar sozinho quando ele retorna.
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+    resolver_timeout 2s;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    proxy_http_version 1.1;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 15s;
+    proxy_set_header Host $host;
+    proxy_set_header X-Request-ID $solidary_request_id;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    location /api/ngo/ {
+        set $upstream ${NGO_UPSTREAM};
+        rewrite ^/api/ngo/(.*)$ /$1 break;
+        proxy_pass $upstream;
+    }
+
+    location /api/donation/ {
+        set $upstream ${DONATION_UPSTREAM};
+        rewrite ^/api/donation/(.*)$ /$1 break;
+        proxy_pass $upstream;
+    }
+
+    location /api/volunteer/ {
+        set $upstream ${VOLUNTEER_UPSTREAM};
+        rewrite ^/api/volunteer/(.*)$ /$1 break;
+        proxy_pass $upstream;
+    }
+
+    location /api/worker/ {
+        set $upstream ${WORKER_UPSTREAM};
+        rewrite ^/api/worker/(.*)$ /$1 break;
+        proxy_pass $upstream;
+    }
+
+    # Serviço inalcançável (conexão recusada, DNS, timeout): erro JSON identificável pelo front.
+    # Respostas 5xx do próprio serviço (ex.: /readyz 503) passam direto (proxy_intercept_errors off).
+    error_page 502 503 504 = @upstream_unavailable;
+    location @upstream_unavailable {
+        default_type application/json;
+        add_header X-Gateway-Error upstream-unavailable always;
+        add_header Cache-Control no-store always;
+        return 502 '{"error":"Serviço indisponível no momento"}';
+    }
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    location / {
+        add_header Cache-Control no-cache;
+        try_files $uri $uri/ /index.html;
+    }
+}

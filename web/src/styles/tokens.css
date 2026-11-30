@@ -1,0 +1,78 @@
+/* SolidaryTech — tokens de marca (ver BRAND.md) */
+:root {
+  /* Frente: calorosa e humana */
+  --coral-50: #fff1ec;
+  --coral-100: #ffe0d5;
+  --coral-200: #fbc3ae;
+  --coral-400: #f47b5a;
+  --coral-500: #e8603c;
+  --coral-600: #cc4b29;
+  --coral-700: #a63a1e;
+
+  --green-50: #eaf6f0;
+  --green-100: #cfebdd;
+  --green-500: #2e9b74;
+  --green-600: #237e5e;
+  --green-700: #1b6049;
+
+  --amber-50: #fff6e3;
+  --amber-100: #fdebc8;
+  --amber-500: #f0a830;
+  --amber-700: #8a5a08;
+
+  --plum-100: #f3e1ee;
+  --plum-700: #7d3b6a;
+  --sky-100: #dfeaf8;
+  --sky-700: #2f5d8f;
+
+  --cream: #fff9f3;
+  --sand-50: #fbf3e9;
+  --sand-100: #f5e8d8;
+  --sand-200: #ebd9c3;
+  --sand-300: #dcc4a8;
+
+  --ink-900: #2a211c;
+  --ink-700: #4a3d35;
+  --ink-500: #6f6056;
+  --ink-300: #a89b90;
+
+  /* Bastidores: noite quente */
+  --night-950: #15110e;
+  --night-900: #1e1915;
+  --night-800: #28211c;
+  --night-700: #3a3029;
+  --night-600: #4d4138;
+  --night-text: #f6eee6;
+  --night-muted: #b8a99b;
+
+  /* Componentes da arquitetura */
+  --svc-browser: #f6eee6;
+  --svc-gateway: #d8c3aa;
+  --svc-ngo: #3fbf8e;
+  --svc-donation: #ff7a55;
+  --svc-volunteer: #f5b544;
+  --svc-postgres: #6fa8dc;
+  --svc-redis: #f06a6a;
+  --svc-sqs: #d485b8;
+  --svc-worker: #ff9f7f;
+  --svc-dynamodb: #9b88d6;
+
+  /* Estados */
+  --ok: #3fbf8e;
+  --warn: #f5b544;
+  --error: #f06a6a;
+  --info: #8fb8e8;
+
+  --radius-sm: 10px;
+  --radius: 16px;
+  --radius-lg: 24px;
+  --shadow-sm: 0 1px 2px rgb(74 50 30 / 0.06), 0 1px 1px rgb(74 50 30 / 0.04);
+  --shadow: 0 10px 30px -12px rgb(74 50 30 / 0.22), 0 2px 6px rgb(74 50 30 / 0.06);
+  --focus: 0 0 0 3px var(--cream), 0 0 0 5px var(--coral-600);
+
+  --font-sans: 'Nunito Variable', 'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Code', monospace;
+
+  --header-h: 68px;
+  --panel-w: 460px;
+}
