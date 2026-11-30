@@ -12,8 +12,10 @@ from psycopg2.extras import RealDictCursor
 from psycopg2.pool import PoolError, ThreadedConnectionPool
 from werkzeug.exceptions import HTTPException
 
+import server_timing
 from cache import build_cache
 from logging_config import configure_logging
+from server_timing import record
 from validation import validate_ngo
 
 log = logging.getLogger("ngo-service")
@@ -61,6 +63,22 @@ def create_app(pool=None, cache=None):
 
     pool = pool if pool is not None else build_pool()
     cache = cache if cache is not None else build_cache(os.getenv("REDIS_URL"))
+    cache_enabled = getattr(cache, "enabled", True)
+
+    def cache_get(key):
+        """Lê do cache registrando hit/miss no Server-Timing."""
+        if not cache_enabled:
+            return None
+        start = time.perf_counter()
+        value = cache.get(key)
+        record("redis", "cache-hit" if value is not None else "cache-miss", start)
+        return value
+
+    def cache_set(key, value, ttl):
+        if cache_enabled:
+            start = time.perf_counter()
+            cache.set(key, value, ttl)
+            record("redis", "cache-store", start)
 
     @contextmanager
     def connection():
@@ -90,6 +108,8 @@ def create_app(pool=None, cache=None):
     @app.after_request
     def _finish(response):
         response.headers["X-Request-ID"] = g.get("request_id", "")
+        if timings := server_timing.header():
+            response.headers["Server-Timing"] = timings
         level = logging.DEBUG if request.path in QUIET_PATHS else logging.INFO
         log.log(level, "request", extra={
             "method": request.method,
@@ -147,6 +167,7 @@ def create_app(pool=None, cache=None):
         if errors:
             return error("Dados inválidos", 422, errors)
 
+        start = time.perf_counter()
         try:
             with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
@@ -156,9 +177,14 @@ def create_app(pool=None, cache=None):
                 ngo = serialize(cur.fetchone())
                 conn.commit()
         except psycopg2.IntegrityError:
+            record("postgres", "insert-conflict", start)
             return error("E-mail já cadastrado", 409)
+        record("postgres", "insert", start)
 
-        cache.delete(LIST_KEY)
+        if cache_enabled:
+            start = time.perf_counter()
+            cache.delete(LIST_KEY)
+            record("redis", "cache-invalidate", start)
         log.info("ONG criada", extra={"ngo_id": ngo["id"], "request_id": g.request_id})
         return jsonify(ngo), 201
 
@@ -173,18 +199,20 @@ def create_app(pool=None, cache=None):
             return error(f"limit deve estar entre 1 e {MAX_LIMIT}; before >= 0", 400)
 
         use_cache = not request.args  # só a consulta padrão é cacheada
-        if use_cache and (cached := cache.get(LIST_KEY)) is not None:
+        if use_cache and (cached := cache_get(LIST_KEY)) is not None:
             return jsonify(cached), 200
 
+        start = time.perf_counter()
         with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 "SELECT * FROM ngos WHERE (%s = 0 OR id < %s) ORDER BY id DESC LIMIT %s",
                 (before, before, limit),
             )
             ngos = [serialize(r) for r in cur.fetchall()]
+        record("postgres", "select", start)
 
         if use_cache:
-            cache.set(LIST_KEY, ngos, LIST_TTL)
+            cache_set(LIST_KEY, ngos, LIST_TTL)
         response = jsonify(ngos)
         if len(ngos) == limit:
             response.headers["X-Next-Before"] = str(ngos[-1]["id"])
@@ -192,17 +220,19 @@ def create_app(pool=None, cache=None):
 
     @app.get("/ngos/<int:ngo_id>")
     def get_ngo(ngo_id):
-        if (cached := cache.get(ngo_key(ngo_id))) is not None:
+        if (cached := cache_get(ngo_key(ngo_id))) is not None:
             return jsonify(cached), 200
 
+        start = time.perf_counter()
         with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM ngos WHERE id = %s", (ngo_id,))
             row = cur.fetchone()
+        record("postgres", "select", start)
         if row is None:
             return error("ONG não encontrada", 404)
 
         ngo = serialize(row)
-        cache.set(ngo_key(ngo_id), ngo, NGO_TTL)
+        cache_set(ngo_key(ngo_id), ngo, NGO_TTL)
         return jsonify(ngo), 200
 
     return app

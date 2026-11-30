@@ -10,6 +10,8 @@ log = logging.getLogger(__name__)
 class NullCache:
     """Usado quando REDIS_URL não está definida."""
 
+    enabled = False
+
     def get(self, key):
         return None
 
@@ -21,6 +23,8 @@ class NullCache:
 
 
 class RedisCache:
+    enabled = True
+
     def __init__(self, client: redis.Redis):
         self.client = client
 

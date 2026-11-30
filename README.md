@@ -98,6 +98,34 @@ Utiliza armazenamento NoSQL nativo da AWS com foco em escalabilidade.
 
 ---
 
+## 4️⃣ Web — Front-end + Gateway
+
+| Item | Valor |
+|---|---|
+| Stack | React 19 + Vite + TypeScript |
+| Servidor | nginx (sem root) — também é o gateway `/api/*` das APIs |
+| Porta Local | `8080` |
+
+### 📌 Descrição
+A plataforma da SolidaryTech (doar, cadastrar ONG, ser voluntário) com o painel **Bastidores ao vivo**, que mostra
+a conversa real entre os microsserviços a cada ação:
+
+- **Saltos síncronos** vêm do header padrão `Server-Timing` que cada serviço devolve (Redis, ngo-service, PostgreSQL, DynamoDB — com resultado e duração).
+- **Jornada assíncrona** (outbox → SQS → worker) vem de `GET /donations/{id}/events`.
+- **Saúde dos componentes** vem dos `readyz`/`healthz` e de `GET /status` do donation-service (inclui o backlog do outbox, que denuncia o SQS fora do ar).
+- Experimentos de 1 clique: clique duplo (idempotência), cache em ação, ONG inexistente.
+
+Identidade de marca documentada em [`web/BRAND.md`](web/BRAND.md).
+
+```bash
+# com o docker compose no ar: http://localhost:8080
+# ou em modo desenvolvimento (hot reload, proxy para os serviços locais):
+cd web && npm install && npm run dev     # http://localhost:5173
+npm test                                  # testes (vitest)
+```
+
+---
+
 # 📁 Estrutura do Repositório
 
 ```text
@@ -127,6 +155,7 @@ docker compose down -v          # derruba e apaga os dados
 
 | Componente | Endereço no host |
 |---|---|
+| **Front-end + gateway** | **`localhost:8080`** |
 | NGO / Donation / Volunteer | `localhost:8081` / `:8082` / `:8083` |
 | PostgreSQL (`solidary`/`solidary`) | `localhost:5433` |
 | Redis | `localhost:6379` |

@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"donation-service/internal/httpx"
+	"donation-service/internal/timing"
 )
 
 const (
@@ -23,6 +25,7 @@ type Handler struct {
 	Store       Store
 	Idempotency IdempotencyCache // opcional (Redis)
 	NGOs        NGOChecker       // opcional (ngo-service)
+	Processed   ProcessedLookup  // opcional (Redis): rastreia o worker
 	OnCreated   func()           // opcional: acorda o relay do outbox
 	Log         *slog.Logger
 }
@@ -31,6 +34,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /donations", h.create)
 	mux.HandleFunc("GET /donations", h.list)
 	mux.HandleFunc("GET /donations/{id}", h.get)
+	mux.HandleFunc("GET /donations/{id}/events", h.events)
 }
 
 func (h *Handler) logger(ctx context.Context) *slog.Logger {
@@ -61,12 +65,18 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 
 	// Caminho rápido: resposta já registrada para esta chave.
 	if key != "" && h.Idempotency != nil {
+		start := time.Now()
 		cached, err := h.Idempotency.Get(ctx, key)
-		if err != nil {
+		switch {
+		case err != nil:
+			timing.Track(ctx, "redis", "idempotency-error", start)
 			log.Warn("cache de idempotência indisponível; seguindo com o banco", "error", err.Error())
-		} else if cached != nil {
+		case cached != nil:
+			timing.Track(ctx, "redis", "idempotency-hit", start)
 			h.replay(w, req, *cached)
 			return
+		default:
+			timing.Track(ctx, "redis", "idempotency-miss", start)
 		}
 	}
 
@@ -82,16 +92,26 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	start := time.Now()
 	d, created, err := h.Store.Create(ctx, req, key)
 	if err != nil {
+		timing.Track(ctx, "postgres", "tx-error", start)
 		log.Error("erro ao salvar doação", "error", err.Error())
 		httpx.WriteError(w, http.StatusInternalServerError, "Erro interno", nil)
 		return
 	}
+	if created {
+		timing.Track(ctx, "postgres", "tx-donation-outbox", start)
+	} else {
+		timing.Track(ctx, "postgres", "idempotent-replay", start)
+	}
 
 	if key != "" && h.Idempotency != nil {
+		start := time.Now()
 		if err := h.Idempotency.Set(ctx, key, d); err != nil {
 			log.Warn("falha ao gravar cache de idempotência", "error", err.Error())
+		} else {
+			timing.Track(ctx, "redis", "idempotency-store", start)
 		}
 	}
 
@@ -140,7 +160,9 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		before = n
 	}
 
+	start := time.Now()
 	items, err := h.Store.List(r.Context(), limit, before)
+	timing.Track(r.Context(), "postgres", "select", start)
 	if err != nil {
 		h.logger(r.Context()).Error("erro ao listar doações", "error", err.Error())
 		httpx.WriteError(w, http.StatusInternalServerError, "Erro interno", nil)
@@ -152,13 +174,55 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, items)
 }
 
-func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
+func pathID(r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id < 1 {
+	return id, err == nil && id > 0
+}
+
+// events mostra o caminho assíncrono do evento da doação (outbox -> SQS -> worker).
+func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := pathID(r)
+	if !ok {
 		httpx.WriteError(w, http.StatusBadRequest, "id inválido", nil)
 		return
 	}
+
+	start := time.Now()
+	evt, err := h.Store.GetEvent(ctx, id)
+	timing.Track(ctx, "postgres", "outbox-lookup", start)
+	if errors.Is(err, ErrNotFound) {
+		httpx.WriteError(w, http.StatusNotFound, "Evento não encontrado para esta doação", nil)
+		return
+	}
+	if err != nil {
+		h.logger(ctx).Error("erro ao buscar evento da doação", "error", err.Error())
+		httpx.WriteError(w, http.StatusInternalServerError, "Erro interno", nil)
+		return
+	}
+
+	evt.WorkerTracking = "unavailable"
+	if h.Processed != nil {
+		start := time.Now()
+		processedAt, err := h.Processed.ProcessedAt(ctx, evt.EventID)
+		timing.Track(ctx, "redis", "worker-lookup", start)
+		if err == nil {
+			evt.ProcessedAt = processedAt
+			evt.WorkerTracking = "redis"
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, evt)
+}
+
+func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		httpx.WriteError(w, http.StatusBadRequest, "id inválido", nil)
+		return
+	}
+	start := time.Now()
 	d, err := h.Store.Get(r.Context(), id)
+	timing.Track(r.Context(), "postgres", "select", start)
 	if errors.Is(err, ErrNotFound) {
 		httpx.WriteError(w, http.StatusNotFound, "Doação não encontrada", nil)
 		return

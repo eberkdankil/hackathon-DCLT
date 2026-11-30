@@ -74,8 +74,8 @@ func (s *PostgresStore) Create(ctx context.Context, req CreateRequest, key strin
 		return Donation{}, false, fmt.Errorf("serializar evento: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO donation_outbox (event_id, event_type, payload) VALUES ($1::uuid, $2, $3::jsonb)`,
-		evt.EventID, evt.EventType, string(payload)); err != nil {
+		`INSERT INTO donation_outbox (event_id, event_type, payload, donation_id) VALUES ($1::uuid, $2, $3::jsonb, $4)`,
+		evt.EventID, evt.EventType, string(payload), d.ID); err != nil {
 		return Donation{}, false, fmt.Errorf("inserir outbox: %w", err)
 	}
 
@@ -104,6 +104,27 @@ func (s *PostgresStore) List(ctx context.Context, limit int, beforeID int64) ([]
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Donation, error) {
 		return scanDonation(row)
 	})
+}
+
+func (s *PostgresStore) GetEvent(ctx context.Context, donationID int64) (EventStatus, error) {
+	var e EventStatus
+	err := s.Pool.QueryRow(ctx,
+		`SELECT donation_id, event_id::text, event_type, created_at, published_at, attempts, last_error
+		 FROM donation_outbox WHERE donation_id = $1 ORDER BY id LIMIT 1`, donationID).
+		Scan(&e.DonationID, &e.EventID, &e.EventType, &e.CreatedAt, &e.PublishedAt, &e.Attempts, &e.LastError)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return EventStatus{}, ErrNotFound
+	}
+	return e, err
+}
+
+// OutboxStats devolve quantos eventos aguardam publicação e a idade do mais antigo.
+// Backlog crescendo = SQS indisponível ou relay parado.
+func (s *PostgresStore) OutboxStats(ctx context.Context) (pending int64, oldestSeconds float64, err error) {
+	err = s.Pool.QueryRow(ctx,
+		`SELECT count(*), COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)::float8
+		 FROM donation_outbox WHERE published_at IS NULL`).Scan(&pending, &oldestSeconds)
+	return pending, oldestSeconds, err
 }
 
 func (s *PostgresStore) Ping(ctx context.Context) error {

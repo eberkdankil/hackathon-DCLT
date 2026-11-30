@@ -3,6 +3,7 @@
 #   - Redis       -> cache de ONGs, idempotência de doações, dedup de eventos
 #   - ElasticMQ   -> emula o Amazon SQS
 #   - DynamoDB Local -> emula o Amazon DynamoDB
+#   - web         -> front-end + gateway nginx em http://localhost:8080
 #
 # Uso: docker compose up -d --build   |   bash scripts/smoke-test.sh
 
@@ -139,6 +140,8 @@ services:
       AWS_SQS_URL: http://elasticmq:9324/000000000000/solidary-donations
       AWS_ENDPOINT_URL_SQS: http://elasticmq:9324
       WORKER_RETRY_BASE: 1s # retries rápidos localmente (padrão: 2s)
+    ports:
+      - "8090:8090" # health do worker (usado pelo `npm run dev` do front)
     depends_on:
       donation-service:
         condition: service_started
@@ -164,6 +167,16 @@ services:
     depends_on:
       dynamodb-init:
         condition: service_completed_successfully
+
+  # Front-end + gateway (nginx): http://localhost:8080
+  web:
+    build:
+      context: ./web
+      secrets: [extra_ca]
+    ports:
+      - "8080:8080"
+    # Sem depends_on de propósito: o gateway resolve os serviços por requisição,
+    # sobe mesmo com algum fora do ar e mostra isso no painel de bastidores.
 
 volumes:
   postgres-data:

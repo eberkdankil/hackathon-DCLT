@@ -31,3 +31,8 @@ CREATE TABLE IF NOT EXISTS donation_outbox (
 CREATE INDEX IF NOT EXISTS idx_donation_outbox_pending
     ON donation_outbox (next_attempt_at, id)
     WHERE published_at IS NULL;
+
+-- Front-end: rastrear o evento de uma doação (GET /donations/{id}/events)
+ALTER TABLE donation_outbox ADD COLUMN IF NOT EXISTS donation_id BIGINT;
+UPDATE donation_outbox SET donation_id = (payload->'donation'->>'id')::bigint WHERE donation_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_donation_outbox_donation_id ON donation_outbox (donation_id);

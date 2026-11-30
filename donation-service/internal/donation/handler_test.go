@@ -41,6 +41,17 @@ func (f *fakeStore) Get(_ context.Context, id int64) (Donation, error) {
 	return Donation{}, ErrNotFound
 }
 
+func (f *fakeStore) GetEvent(_ context.Context, id int64) (EventStatus, error) {
+	if id == f.donation.ID {
+		return EventStatus{DonationID: id, EventID: "evt-1", EventType: EventDonationCreated}, nil
+	}
+	return EventStatus{}, ErrNotFound
+}
+
+type fakeProcessed struct{ at *time.Time }
+
+func (f fakeProcessed) ProcessedAt(context.Context, string) (*time.Time, error) { return f.at, nil }
+
 func (f *fakeStore) List(_ context.Context, limit int, _ int64) ([]Donation, error) {
 	if len(f.list) > limit {
 		return f.list[:limit], nil
@@ -241,6 +252,28 @@ func TestListPagination(t *testing.T) {
 		if rec := do(mux, http.MethodGet, "/donations?"+q, "", nil); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, esperado 400", q, rec.Code)
 		}
+	}
+}
+
+func TestEvents(t *testing.T) {
+	h, mux := newHandler(&fakeStore{donation: Donation{ID: 3}})
+
+	rec := do(mux, http.MethodGet, "/donations/3/events", "", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"worker_tracking":"unavailable"`) {
+		t.Fatalf("sem Redis: status %d body %s", rec.Code, rec.Body)
+	}
+
+	now := time.Now().UTC()
+	h.Processed = fakeProcessed{at: &now}
+	rec = do(mux, http.MethodGet, "/donations/3/events", "", nil)
+	var evt EventStatus
+	_ = json.Unmarshal(rec.Body.Bytes(), &evt)
+	if evt.WorkerTracking != "redis" || evt.ProcessedAt == nil {
+		t.Errorf("esperava processed_at preenchido: %+v", evt)
+	}
+
+	if rec := do(mux, http.MethodGet, "/donations/4/events", "", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("status %d, esperado 404", rec.Code)
 	}
 }
 

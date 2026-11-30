@@ -41,12 +41,32 @@ type Event struct {
 	Donation   Donation  `json:"donation"`
 }
 
+// EventStatus mostra a jornada assíncrona do evento de uma doação:
+// outbox (created_at) -> SQS (published_at) -> worker (processed_at).
+type EventStatus struct {
+	DonationID     int64      `json:"donation_id"`
+	EventID        string     `json:"event_id"`
+	EventType      string     `json:"event_type"`
+	CreatedAt      time.Time  `json:"created_at"`
+	PublishedAt    *time.Time `json:"published_at"`
+	Attempts       int        `json:"attempts"`
+	LastError      *string    `json:"last_error"`
+	ProcessedAt    *time.Time `json:"processed_at"`
+	WorkerTracking string     `json:"worker_tracking"` // "redis" ou "unavailable"
+}
+
 // Store persiste doações. Create grava a doação e o evento de outbox na mesma transação.
 // Se a idempotencyKey já existir, devolve a doação original com created=false.
 type Store interface {
 	Create(ctx context.Context, req CreateRequest, idempotencyKey string) (d Donation, created bool, err error)
 	Get(ctx context.Context, id int64) (Donation, error)
 	List(ctx context.Context, limit int, beforeID int64) ([]Donation, error)
+	GetEvent(ctx context.Context, donationID int64) (EventStatus, error)
+}
+
+// ProcessedLookup informa quando o worker processou um evento (Redis).
+type ProcessedLookup interface {
+	ProcessedAt(ctx context.Context, eventID string) (*time.Time, error)
 }
 
 // IdempotencyCache guarda respostas de requisições com Idempotency-Key (Redis).

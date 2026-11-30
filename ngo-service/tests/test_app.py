@@ -122,6 +122,19 @@ def test_get_ngo_miss_populates_cache(setup):
     assert cache.data["ngo:1"]["name"] == "Anjos de Patas"
 
 
+def test_server_timing_header_describes_hops(setup):
+    client, _, _, cur, _ = setup()
+    cur.fetchone.return_value = ROW
+    miss = client.get("/ngos/1").headers["Server-Timing"]
+    assert miss.startswith('redis;desc="cache-miss";dur=')
+    assert 'postgres;desc="select"' in miss
+    assert 'redis;desc="cache-store"' in miss
+
+    hit = client.get("/ngos/1").headers["Server-Timing"]
+    assert hit.startswith('redis;desc="cache-hit"')
+    assert "postgres" not in hit
+
+
 def test_get_ngo_not_found(setup):
     client, _, _, cur, cache = setup()
     cur.fetchone.return_value = None

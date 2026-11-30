@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"donation-service/internal/idgen"
+	"donation-service/internal/timing"
 )
 
 type ctxKey struct{}
@@ -39,9 +40,21 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	timing      *timing.Recorder
+}
+
+// flushTiming grava o Server-Timing antes de os headers serem enviados.
+func (r *statusRecorder) flushTiming() {
+	if r.wroteHeader || r.timing == nil {
+		return
+	}
+	if h := r.timing.Header(); h != "" {
+		r.Header().Set("Server-Timing", h)
+	}
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
+	r.flushTiming()
 	if !r.wroteHeader {
 		r.status = code
 		r.wroteHeader = true
@@ -50,11 +63,12 @@ func (r *statusRecorder) WriteHeader(code int) {
 }
 
 func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.flushTiming()
 	r.wroteHeader = true
 	return r.ResponseWriter.Write(b)
 }
 
-var quietPaths = map[string]bool{"/health": true, "/healthz": true, "/readyz": true}
+var quietPaths = map[string]bool{"/health": true, "/healthz": true, "/readyz": true, "/status": true}
 
 // Middleware adiciona X-Request-ID, log de acesso estruturado e recuperação de panic.
 func Middleware(log *slog.Logger, next http.Handler) http.Handler {
@@ -65,8 +79,9 @@ func Middleware(log *slog.Logger, next http.Handler) http.Handler {
 			reqID = idgen.NewUUID()
 		}
 		w.Header().Set("X-Request-ID", reqID)
-		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, reqID))
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		ctx, timings := timing.NewContext(context.WithValue(r.Context(), ctxKey{}, reqID))
+		r = r.WithContext(ctx)
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, timing: timings}
 
 		defer func() {
 			if p := recover(); p != nil {

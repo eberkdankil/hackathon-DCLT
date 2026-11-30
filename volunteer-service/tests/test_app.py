@@ -45,6 +45,14 @@ def test_register_ok(client, table):
     assert "T" in item["registered_at"]  # ISO-8601
 
 
+def test_server_timing_header(client, table):
+    resp = client.post("/volunteers", json=VALID)
+    assert resp.headers["Server-Timing"].startswith('dynamodb;desc="put-item";dur=')
+    table.query.return_value = {"Items": []}
+    resp = client.get("/volunteers/1")
+    assert resp.headers["Server-Timing"].startswith('dynamodb;desc="query-gsi";dur=')
+
+
 def test_register_invalid_json(client):
     resp = client.post("/volunteers", data="{", content_type="application/json")
     assert resp.status_code == 400

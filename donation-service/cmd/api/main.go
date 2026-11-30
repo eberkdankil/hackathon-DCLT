@@ -86,7 +86,8 @@ func run() error {
 			log.Warn("Redis indisponível na inicialização; operando em modo degradado", "error", err.Error())
 		}
 		handler.Idempotency = rdb
-		log.Info("cache Redis habilitado (idempotência e ONGs)")
+		handler.Processed = rdb
+		log.Info("cache Redis habilitado (idempotência, ONGs e rastreio do worker)")
 	} else {
 		log.Warn("REDIS_URL não definida: idempotência apenas via banco")
 	}
@@ -148,6 +149,25 @@ func run() error {
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready", "database": "up"})
+	})
+	// /status: visão informativa das dependências (usada pelo painel do front-end).
+	// Diferente do /readyz, sempre responde 200 e não afeta o balanceamento.
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		body := map[string]any{"service": "donation-service", "database": "up", "redis": "disabled"}
+		if err := store.Ping(ctx); err != nil {
+			body["database"] = "down"
+		} else if pending, oldest, err := store.OutboxStats(ctx); err == nil {
+			body["outbox"] = map[string]any{"pending": pending, "oldest_pending_seconds": oldest}
+		}
+		if rdb != nil {
+			body["redis"] = "up"
+			if err := rdb.Ping(ctx); err != nil {
+				body["redis"] = "down"
+			}
+		}
+		httpx.WriteJSON(w, http.StatusOK, body)
 	})
 	handler.Register(mux)
 

@@ -100,8 +100,30 @@ func (r *Redis) SetNGOExists(ctx context.Context, id int64) error {
 // --- notification.Deduper ---
 
 // MarkProcessed devolve true se for a primeira vez que o evento é visto.
+// O valor guardado é o instante do processamento (lido por ProcessedAt).
 func (r *Redis) MarkProcessed(ctx context.Context, eventID string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	return r.Client.SetNX(ctx, keyEventHandled+eventID, "1", processedTTL).Result()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	return r.Client.SetNX(ctx, keyEventHandled+eventID, now, processedTTL).Result()
+}
+
+// --- donation.ProcessedLookup ---
+
+// ProcessedAt devolve quando o worker processou o evento (nil se ainda não processou).
+func (r *Redis) ProcessedAt(ctx context.Context, eventID string) (*time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	v, err := r.Client.Get(ctx, keyEventHandled+eventID).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return nil, nil // valor legado ("1"): processado, horário desconhecido
+	}
+	return &t, nil
 }

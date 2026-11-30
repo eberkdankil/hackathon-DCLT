@@ -16,7 +16,9 @@ from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
+import server_timing
 from logging_config import configure_logging
+from server_timing import record
 from validation import validate_volunteer
 
 log = logging.getLogger("volunteer-service")
@@ -88,6 +90,8 @@ def create_app(table=None):
     @app.after_request
     def _finish(response):
         response.headers["X-Request-ID"] = g.get("request_id", "")
+        if timings := server_timing.header():
+            response.headers["Server-Timing"] = timings
         level = logging.DEBUG if request.path in QUIET_PATHS else logging.INFO
         log.log(level, "request", extra={
             "method": request.method,
@@ -147,7 +151,11 @@ def create_app(table=None):
             "ngo_id": clean["ngo_id"],
             "registered_at": datetime.now(timezone.utc).isoformat(),
         }
-        table.put_item(Item=item)
+        start = time.perf_counter()
+        try:
+            table.put_item(Item=item)
+        finally:
+            record("dynamodb", "put-item", start)
         log.info("voluntário registrado", extra={
             "volunteer_id": item["volunteer_id"], "ngo_id": item["ngo_id"], "request_id": g.request_id,
         })
@@ -174,7 +182,11 @@ def create_app(table=None):
             except (ValueError, TypeError):
                 return error("cursor inválido", 400)
 
-        response = table.query(**params)
+        start = time.perf_counter()
+        try:
+            response = table.query(**params)
+        finally:
+            record("dynamodb", "query-gsi", start)
         resp = jsonify(to_json(response.get("Items", [])))
         if last_key := response.get("LastEvaluatedKey"):
             resp.headers["X-Next-Cursor"] = encode_cursor(last_key)
