@@ -19,6 +19,13 @@ RUN npm test && npm run build
 # ---------- runtime: nginx sem root servindo o bundle + gateway das APIs ----------
 FROM nginxinc/nginx-unprivileged:1.31-alpine
 
+# A imagem oficial costuma atrasar correções do Alpine: atualiza os pacotes
+# e remove o curl (não usado em runtime). Depois volta ao usuário sem privilégios.
+USER root
+RUN apk upgrade --no-cache && \
+    apk del --no-cache curl
+USER 101
+
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
     NGO_UPSTREAM=http://ngo-service:8081 \
     DONATION_UPSTREAM=http://donation-service:8082 \

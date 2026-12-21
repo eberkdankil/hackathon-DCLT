@@ -1,4 +1,5 @@
 """Cache opcional em Redis (ElastiCache). Falhas do Redis nunca derrubam a requisição."""
+
 import json
 import logging
 

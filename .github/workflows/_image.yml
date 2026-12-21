@@ -1,0 +1,176 @@
+# Workflow reutilizável: build da imagem, scan de vulnerabilidades e (em main) publicação assinada.
+#
+#   PR / branch:  build -> Trivy (falha em HIGH/CRITICAL com correção) -> relatório
+#   push em main: ... + push no GHCR + SBOM (SPDX) + assinatura e atestado com cosign (keyless/OIDC)
+#
+# Usado por ci-<serviço>.yml. As actions são fixadas por SHA de commit (supply chain);
+# o Dependabot mantém as versões atualizadas.
+name: _image
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: Nome curto do serviço (donation | ngo | volunteer | web)
+        type: string
+        required: true
+      context:
+        description: Diretório com o Dockerfile
+        type: string
+        required: true
+    outputs:
+      image:
+        description: Nome da imagem (sem tag)
+        value: ${{ jobs.image.outputs.image }}
+      digest:
+        description: Digest publicado (vazio se não houve push)
+        value: ${{ jobs.image.outputs.digest }}
+
+permissions: {}
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  image:
+    name: imagem · ${{ inputs.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push no GHCR
+      id-token: write # cosign keyless (OIDC)
+      security-events: write # SARIF do Trivy na aba Security
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Nome da imagem
+        id: name
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SERVICE: ${{ inputs.service }}
+        run: echo "image=ghcr.io/${OWNER,,}/solidarytech-${SERVICE}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Tags e labels (OCI)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.name.outputs.image }}
+          # imutáveis por commit; nunca "latest" no cluster
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=branch
+            type=ref,event=pr
+          labels: |
+            org.opencontainers.image.title=solidarytech-${{ inputs.service }}
+            org.opencontainers.image.vendor=SolidaryTech
+
+      - name: Build (local, para scan)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          pull: true # sempre a base mais recente (correções de segurança)
+          load: true
+          push: false
+          tags: ${{ steps.name.outputs.image }}:scan
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ inputs.service }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+
+      - name: Tamanho da imagem
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}:scan
+          SERVICE: ${{ inputs.service }}
+        run: |
+          size=$(docker image inspect "$IMAGE" --format '{{.Size}}')
+          echo "### 🐳 solidarytech-${SERVICE}: $(( size / 1024 / 1024 )) MB" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Trivy — relatório completo (SARIF + resumo)
+        if: always()
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}:scan
+        run: |
+          trivy() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy \
+              -v "$PWD:/work" -w /work "$TRIVY_IMAGE" "$@"
+          }
+          trivy image --quiet --scanners vuln,secret --format sarif --output trivy-image.sarif "$IMAGE"
+          {
+            echo '```'
+            trivy image --quiet --scanners vuln,secret --format table "$IMAGE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Trivy — gate (HIGH/CRITICAL com correção disponível)
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}:scan
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy \
+            -v "$PWD:/work" -w /work "$TRIVY_IMAGE" \
+            image --quiet --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
+
+      # Code scanning exige repositório público ou GitHub Advanced Security; sem isso o upload
+      # falha mas o gate acima continua valendo (por isso continue-on-error).
+      - name: Enviar SARIF para a aba Security
+        if: always() && hashFiles('trivy-image.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-${{ inputs.service }}
+
+      # ---------------- publicação (somente push em main) ----------------
+      - name: Login no GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push (reaproveita o cache do build acima)
+        id: push
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          cache-from: type=gha,scope=${{ inputs.service }}
+
+      - name: SBOM (SPDX)
+        if: env.PUBLISH == 'true'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.name.outputs.image }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-${{ inputs.service }}.spdx.json
+          artifact-name: sbom-${{ inputs.service }}.spdx.json
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: env.PUBLISH == 'true'
+
+      - name: Assinar imagem e anexar SBOM (cosign keyless)
+        if: env.PUBLISH == 'true'
+        env:
+          REF: ${{ steps.name.outputs.image }}@${{ steps.push.outputs.digest }}
+          SERVICE: ${{ inputs.service }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type spdxjson --predicate "sbom-${SERVICE}.spdx.json" "$REF"
+          {
+            echo "**Publicada e assinada:** \`$REF\`"
+            echo
+            echo "Verificar: \`cosign verify $REF --certificate-identity-regexp 'https://github.com/${GITHUB_REPOSITORY}/' --certificate-oidc-issuer https://token.actions.githubusercontent.com\`"
+          } >> "$GITHUB_STEP_SUMMARY"

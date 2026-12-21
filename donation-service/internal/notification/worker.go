@@ -83,7 +83,7 @@ func (w *Worker) process(m types.Message) {
 		if _, cerr := w.Client.ChangeMessageVisibility(ctx, &sqs.ChangeMessageVisibilityInput{
 			QueueUrl:          aws.String(w.QueueURL),
 			ReceiptHandle:     m.ReceiptHandle,
-			VisibilityTimeout: int32(delay / time.Second),
+			VisibilityTimeout: visibilitySeconds(delay),
 		}); cerr != nil {
 			log.Error("falha ao ajustar visibilidade da mensagem", "error", cerr.Error())
 		}
@@ -134,6 +134,19 @@ func ParseEvent(body []byte) (donation.Event, error) {
 		return evt, errors.New("donation.id ausente")
 	}
 	return evt, nil
+}
+
+// visibilitySeconds converte a espera para o VisibilityTimeout do SQS (0..43200 s).
+func visibilitySeconds(d time.Duration) int32 {
+	s := int64(d / time.Second)
+	switch {
+	case s < 0:
+		return 0
+	case s > 43200:
+		return 43200
+	default:
+		return int32(s) // #nosec G115 -- limitado a 0..43200 acima
+	}
 }
 
 // RetryDelay cresce linearmente com o número de recebimentos (base * n), até 15 min.

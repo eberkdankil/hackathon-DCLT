@@ -1,4 +1,5 @@
 """Validação do payload de inscrição de voluntário."""
+
 import re
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")

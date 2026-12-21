@@ -1,4 +1,5 @@
 """Validação do payload de criação de ONG (limites espelham o schema SQL)."""
+
 import re
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")

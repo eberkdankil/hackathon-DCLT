@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# ---------- build: instala dependências num venv isolado ----------
-FROM python:3.12-slim AS build
+# ---------- build: dependências num venv isolado (só wheels, sem compilar) ----------
+FROM python:3.12-alpine AS build
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
@@ -13,20 +13,26 @@ COPY requirements.txt .
 
 # O secret "extra_ca" é opcional: permite build atrás de proxy/antivírus que intercepta TLS.
 RUN --mount=type=secret,id=extra_ca \
-    if [ -s /run/secrets/extra_ca ]; then \
+    if grep -q "BEGIN CERTIFICATE" /run/secrets/extra_ca 2>/dev/null; then \
       cat /etc/ssl/certs/ca-certificates.crt /run/secrets/extra_ca > /tmp/ca.pem && export PIP_CERT=/tmp/ca.pem; \
     fi; \
-    pip install -r requirements.txt
+    pip install --only-binary=:all: -r requirements.txt && \
+    pip uninstall -y pip && \
+    find /opt/venv -name '__pycache__' -prune -exec rm -rf {} +
 
-# ---------- runtime: só o venv + código, usuário não-root ----------
-FROM python:3.12-slim
+# ---------- runtime: Alpine atualizado, sem pip, usuário não-root ----------
+FROM python:3.12-alpine
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
 
-# home criado: o gunicorn 25+ grava o socket do control server em $HOME
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app
+# apk upgrade: aplica correções publicadas depois da imagem base.
+# pip removido: não é necessário em runtime e concentra CVEs.
+# home criado: o gunicorn 25+ grava o socket do control server em $HOME.
+RUN apk upgrade --no-cache && \
+    python -m pip uninstall -y pip && \
+    adduser -D -u 10001 -s /sbin/nologin app
 
 WORKDIR /app
 COPY --from=build /opt/venv /opt/venv

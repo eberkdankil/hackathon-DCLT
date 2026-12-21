@@ -1,0 +1,23 @@
+# Lint dos serviços Python (ngo-service, volunteer-service).
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = [
+  "E", "W",  # pycodestyle
+  "F",       # pyflakes
+  "I",       # ordenação de imports
+  "B",       # bugbear
+  "UP",      # sintaxe moderna
+  "S",       # bandit (segurança)
+  "SIM",     # simplificações
+]
+ignore = [
+  "S104", # bind em 0.0.0.0 é intencional dentro do container
+]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106"] # assert e valores fixos em testes
+
+[lint.isort]
+known-local-folder = ["app", "cache", "logging_config", "server_timing", "validation", "wsgi"]

@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,7 +20,7 @@ func TestMiddlewareWritesServerTimingAndRequestID(t *testing.T) {
 		WriteJSON(w, http.StatusCreated, map[string]string{"ok": "1"})
 	}))
 
-	req := httptest.NewRequest(http.MethodPost, "/donations", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/donations", nil)
 	req.Header.Set("X-Request-ID", "abc-123")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -36,7 +37,7 @@ func TestMiddlewareRecoversPanic(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := Middleware(log, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/x", nil))
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Erro interno") {
 		t.Errorf("status %d body %s", rec.Code, rec.Body)
 	}

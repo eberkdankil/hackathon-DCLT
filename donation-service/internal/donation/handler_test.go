@@ -99,7 +99,7 @@ func newHandler(s Store) (*Handler, *http.ServeMux) {
 }
 
 func do(mux *http.ServeMux, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req := httptest.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

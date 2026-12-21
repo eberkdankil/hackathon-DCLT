@@ -1,0 +1,28 @@
+version: "2"
+
+linters:
+  # padrão (errcheck, govet, ineffassign, staticcheck, unused) + extras de segurança/robustez
+  enable:
+    - bodyclose   # corpo de resposta HTTP fechado
+    - errorlint   # comparação de erros com errors.Is/As
+    - gosec       # problemas de segurança
+    - noctx       # requisições HTTP sem context
+    # misspell fica de fora: o dicionário é só em inglês e os comentários são em português
+    - revive
+  settings:
+    revive:
+      rules:
+        - name: exported
+          disabled: true # comentários em todo identificador exportado: ruído para um serviço interno
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # testes podem ignorar erros de I/O e usar valores fixos
+      - path: _test\.go
+        linters: [errcheck, gosec]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

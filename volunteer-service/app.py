@@ -1,11 +1,12 @@
 """volunteer-service: inscrição de voluntários (Flask + DynamoDB)."""
+
 import base64
 import json
 import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import boto3
@@ -93,14 +94,18 @@ def create_app(table=None):
         if timings := server_timing.header():
             response.headers["Server-Timing"] = timings
         level = logging.DEBUG if request.path in QUIET_PATHS else logging.INFO
-        log.log(level, "request", extra={
-            "method": request.method,
-            "path": request.path,
-            "route": request.url_rule.rule if request.url_rule else None,
-            "status": response.status_code,
-            "duration_ms": round((time.perf_counter() - g.get("start", time.perf_counter())) * 1000, 2),
-            "request_id": g.get("request_id"),
-        })
+        log.log(
+            level,
+            "request",
+            extra={
+                "method": request.method,
+                "path": request.path,
+                "route": request.url_rule.rule if request.url_rule else None,
+                "status": response.status_code,
+                "duration_ms": round((time.perf_counter() - g.get("start", time.perf_counter())) * 1000, 2),
+                "request_id": g.get("request_id"),
+            },
+        )
         return response
 
     # --- erros sempre em JSON ---
@@ -149,16 +154,21 @@ def create_app(table=None):
             "name": clean["name"],
             "email": clean["email"],
             "ngo_id": clean["ngo_id"],
-            "registered_at": datetime.now(timezone.utc).isoformat(),
+            "registered_at": datetime.now(UTC).isoformat(),
         }
         start = time.perf_counter()
         try:
             table.put_item(Item=item)
         finally:
             record("dynamodb", "put-item", start)
-        log.info("voluntário registrado", extra={
-            "volunteer_id": item["volunteer_id"], "ngo_id": item["ngo_id"], "request_id": g.request_id,
-        })
+        log.info(
+            "voluntário registrado",
+            extra={
+                "volunteer_id": item["volunteer_id"],
+                "ngo_id": item["ngo_id"],
+                "request_id": g.request_id,
+            },
+        )
         return jsonify(item), 201
 
     @app.get("/volunteers/<int:ngo_id>")

@@ -1,4 +1,5 @@
 """ngo-service: cadastro de ONGs parceiras (Flask + PostgreSQL + cache Redis)."""
+
 import logging
 import os
 import time
@@ -111,14 +112,18 @@ def create_app(pool=None, cache=None):
         if timings := server_timing.header():
             response.headers["Server-Timing"] = timings
         level = logging.DEBUG if request.path in QUIET_PATHS else logging.INFO
-        log.log(level, "request", extra={
-            "method": request.method,
-            "path": request.path,
-            "route": request.url_rule.rule if request.url_rule else None,
-            "status": response.status_code,
-            "duration_ms": round((time.perf_counter() - g.get("start", time.perf_counter())) * 1000, 2),
-            "request_id": g.get("request_id"),
-        })
+        log.log(
+            level,
+            "request",
+            extra={
+                "method": request.method,
+                "path": request.path,
+                "route": request.url_rule.rule if request.url_rule else None,
+                "status": response.status_code,
+                "duration_ms": round((time.perf_counter() - g.get("start", time.perf_counter())) * 1000, 2),
+                "request_id": g.get("request_id"),
+            },
+        )
         return response
 
     # --- erros sempre em JSON ---

@@ -29,6 +29,15 @@ func TestParseEvent(t *testing.T) {
 	}
 }
 
+func TestVisibilitySeconds(t *testing.T) {
+	cases := map[time.Duration]int32{-time.Second: 0, 0: 0, 6 * time.Second: 6, 24 * time.Hour: 43200}
+	for d, want := range cases {
+		if got := visibilitySeconds(d); got != want {
+			t.Errorf("visibilitySeconds(%v) = %d, esperado %d", d, got, want)
+		}
+	}
+}
+
 func TestRetryDelay(t *testing.T) {
 	if got := RetryDelay(2*time.Second, 0); got != 2*time.Second {
 		t.Errorf("receiveCount 0: %v", got)

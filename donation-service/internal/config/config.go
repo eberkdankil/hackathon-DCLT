@@ -45,7 +45,12 @@ func Load() (Config, error) {
 		WorkerHealthPort: getenv("WORKER_HEALTH_PORT", "8090"),
 	}
 
-	c.DBMaxConns = int32(getInt("DB_MAX_CONNS", 10, &errs))
+	maxConns := getInt("DB_MAX_CONNS", 10, &errs)
+	if maxConns < 1 || maxConns > 1000 {
+		errs = append(errs, fmt.Errorf("DB_MAX_CONNS deve estar entre 1 e 1000"))
+		maxConns = 10
+	}
+	c.DBMaxConns = int32(maxConns) // #nosec G115 -- faixa validada acima
 	c.NGOTimeout = getDuration("NGO_SERVICE_TIMEOUT", 800*time.Millisecond, &errs)
 	c.OutboxEnabled = getBool("OUTBOX_RELAY_ENABLED", true, &errs)
 	c.OutboxInterval = getDuration("OUTBOX_POLL_INTERVAL", time.Second, &errs)

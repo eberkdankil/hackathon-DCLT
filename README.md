@@ -354,6 +354,9 @@ O verdadeiro desafio está na engenharia, operação e resiliência da plataform
 - Implementar estratégias multi-stage build
 - Reduzir vulnerabilidades
 
+> ✅ **Implementado.** As 4 imagens estão com **0 vulnerabilidades** (Trivy), multi-stage, não-root e de 47% a 55% menores
+> nos serviços Python. Antes × depois e técnicas usadas em [`docs/containers-e-ci.md`](docs/containers-e-ci.md).
+
 ---
 
 # ☁️ Infraestrutura como Código (Terraform)
@@ -392,6 +395,10 @@ Ferramentas sugeridas:
 - GitHub Actions
 - ArgoCD
 - FluxCD
+
+> ✅ **CI implementado** em `.github/workflows/`: por serviço, lint + testes + auditoria de dependências, build da imagem
+> com gate do Trivy e, em `main`, publicação no GHCR com SBOM e assinatura cosign. Também gitleaks, trivy config,
+> CodeQL e Dependabot. Detalhes em [`docs/containers-e-ci.md`](docs/containers-e-ci.md). *Deploy (GitOps/ArgoCD) na próxima fase.*
 
 ---
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import psycopg2
@@ -8,9 +8,12 @@ from app import create_app
 from validation import validate_ngo
 
 ROW = {
-    "id": 1, "name": "Anjos de Patas", "email": "contato@anjos.org",
-    "cause": "Proteção Animal", "city": "Osasco",
-    "created_at": datetime(2026, 11, 22, tzinfo=timezone.utc),
+    "id": 1,
+    "name": "Anjos de Patas",
+    "email": "contato@anjos.org",
+    "cause": "Proteção Animal",
+    "city": "Osasco",
+    "created_at": datetime(2026, 11, 22, tzinfo=UTC),
 }
 VALID = {"name": "ONG X", "email": "X@Ong.org", "cause": "Educação", "city": "Osasco"}
 
@@ -50,6 +53,7 @@ def setup():
         cache = cache or FakeCache()
         app = create_app(pool=pool, cache=cache)
         return app.test_client(), pool, conn, cur, cache
+
     return _setup
 
 

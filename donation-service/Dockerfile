@@ -9,7 +9,7 @@ COPY go.mod go.sum ./
 
 # O secret "extra_ca" é opcional: permite build atrás de proxy/antivírus que intercepta TLS.
 RUN --mount=type=secret,id=extra_ca \
-    if [ -s /run/secrets/extra_ca ]; then \
+    if grep -q "BEGIN CERTIFICATE" /run/secrets/extra_ca 2>/dev/null; then \
       cat /etc/ssl/certs/ca-certificates.crt /run/secrets/extra_ca > /tmp/ca.pem && export SSL_CERT_FILE=/tmp/ca.pem; \
     fi; \
     go mod download

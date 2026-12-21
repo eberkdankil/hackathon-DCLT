@@ -1,0 +1,73 @@
+name: CI · donation-service
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - donation-service/**
+      - .github/workflows/ci-donation.yml
+      - .github/workflows/_image.yml
+  pull_request:
+    paths:
+      - donation-service/**
+      - .github/workflows/ci-donation.yml
+      - .github/workflows/_image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: lint · testes · vulnerabilidades
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: donation-service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.x" # sempre o último patch (correções da stdlib)
+          check-latest: true
+          cache-dependency-path: donation-service/go.sum
+
+      - name: go mod verify / gofmt
+        run: |
+          go mod verify
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Arquivos sem gofmt:"; echo "$unformatted"; exit 1; fi
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: donation-service
+
+      - name: Testes (race detector + cobertura)
+        run: |
+          go test -race -coverprofile=coverage.out ./...
+          echo "### Cobertura donation-service: $(go tool cover -func=coverage.out | tail -1 | awk '{print $3}')" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: govulncheck (vulnerabilidades alcançáveis no código)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  image:
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      security-events: write
+    uses: ./.github/workflows/_image.yml
+    with:
+      service: donation
+      context: donation-service

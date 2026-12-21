@@ -1,0 +1,6 @@
+# Exceções conscientes do Trivy. Cada linha precisa de justificativa.
+
+# DS-0026 (LOW) — HEALTHCHECK no Dockerfile:
+# a saúde é verificada pelas probes do Kubernetes (liveness /healthz, readiness /readyz)
+# e pelo healthcheck do docker-compose. Um HEALTHCHECK na imagem seria ignorado pelo K8s.
+DS-0026
