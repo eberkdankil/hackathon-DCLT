@@ -24,6 +24,20 @@ http_status() {
   curl "${args[@]}"
 }
 
+# contains URL PADRÃO — baixa o corpo inteiro antes do grep: com pipefail, `curl | grep -q`
+# pode falhar ao acaso (o grep sai cedo e o curl recebe SIGPIPE).
+contains() {
+  local body
+  body=$(curl -fsS "$1") || return 1
+  grep -q -- "$2" <<<"$body"
+}
+
+worker_logs_contain() {
+  local logs
+  logs=$(docker compose logs donation-worker 2>/dev/null)
+  grep -q -- "$1" <<<"$logs"
+}
+
 json_field() { python -c "import sys,json; print(json.load(sys.stdin)$1)"; }
 
 wait_for() {
@@ -55,8 +69,8 @@ NGO_ID=$(curl -fsS -X POST "$NGO/ngos" -H 'Content-Type: application/json' \
   -d "{\"name\":\"ONG Smoke\",\"email\":\"$EMAIL\",\"cause\":\"Teste\",\"city\":\"Osasco\"}" \
   | json_field '["id"]') || fail "POST /ngos"
 pass "POST /ngos -> id $NGO_ID"
-curl -fsS "$NGO/ngos" | grep -q "$EMAIL" && pass "GET /ngos contém a ONG criada" || fail "GET /ngos"
-curl -fsS "$NGO/ngos/$NGO_ID" | grep -q "$EMAIL" && pass "GET /ngos/$NGO_ID" || fail "GET /ngos/$NGO_ID"
+contains "$NGO/ngos" "$EMAIL" && pass "GET /ngos contém a ONG criada" || fail "GET /ngos"
+contains "$NGO/ngos/$NGO_ID" "$EMAIL" && pass "GET /ngos/$NGO_ID" || fail "GET /ngos/$NGO_ID"
 [ "$(http_status GET "$NGO/ngos/999999999")" = 404 ] && pass "GET ONG inexistente -> 404" || fail "ONG inexistente"
 [ "$(http_status POST "$NGO/ngos" "{\"name\":\"x\",\"email\":\"$EMAIL\",\"cause\":\"x\",\"city\":\"x\"}")" = 409 ] \
   && pass "e-mail duplicado -> 409" || fail "duplicidade de e-mail"
@@ -67,8 +81,8 @@ DON_ID=$(curl -fsS -X POST "$DON/donations" -H 'Content-Type: application/json' 
   -d "{\"ngo_id\":$NGO_ID,\"amount\":50.25,\"donor_name\":\"Smoke Tester\"}" \
   | json_field '["id"]') || fail "POST /donations"
 pass "POST /donations -> id $DON_ID"
-curl -fsS "$DON/donations/$DON_ID" | grep -q '"amount":50.25' && pass "GET /donations/$DON_ID (amount exato)" || fail "GET /donations/{id}"
-curl -fsS "$DON/donations?limit=5" | grep -q "\"id\":$DON_ID" && pass "GET /donations?limit=5" || fail "GET /donations"
+contains "$DON/donations/$DON_ID" '"amount":50.25' && pass "GET /donations/$DON_ID (amount exato)" || fail "GET /donations/{id}"
+contains "$DON/donations?limit=5" "\"id\":$DON_ID" && pass "GET /donations?limit=5" || fail "GET /donations"
 [ "$(http_status POST "$DON/donations" "{\"ngo_id\":$NGO_ID,\"amount\":-1,\"donor_name\":\"X\"}")" = 422 ] \
   && pass "valor negativo -> 422" || fail "validação de amount"
 [ "$(http_status POST "$DON/donations" '{"ngo_id":999999999,"amount":10,"donor_name":"X"}')" = 422 ] \
@@ -81,16 +95,16 @@ ID1=$(curl -fsS -X POST "$DON/donations" -H 'Content-Type: application/json' -H 
 HDRS=$(curl -fsS -D - -o /tmp/smoke-idem.json -X POST "$DON/donations" -H 'Content-Type: application/json' -H "Idempotency-Key: $KEY" -d "$BODY")
 ID2=$(json_field '["id"]' < /tmp/smoke-idem.json)
 [ "$ID1" = "$ID2" ] && pass "mesma Idempotency-Key -> mesma doação ($ID1)" || fail "duplicou: $ID1 != $ID2"
-echo "$HDRS" | grep -qi '^idempotent-replayed: true' && pass "header Idempotent-Replayed" || fail "sem Idempotent-Replayed"
+grep -qi '^idempotent-replayed: true' <<<"$HDRS" && pass "header Idempotent-Replayed" || fail "sem Idempotent-Replayed"
 [ "$(http_status POST "$DON/donations" "{\"ngo_id\":$NGO_ID,\"amount\":99,\"donor_name\":\"Idem\"}" "Idempotency-Key: $KEY")" = 422 ] \
   && pass "mesma chave com outro payload -> 422" || fail "reuso de chave com payload diferente"
 
 echo "5) Outbox -> SQS -> worker"
 for _ in $(seq 1 15); do
-  docker compose logs donation-worker 2>/dev/null | grep -q "\"donation_id\":$DON_ID[,}]" && break
+  worker_logs_contain "\"donation_id\":${DON_ID}[,}]" && break
   sleep 1
 done
-docker compose logs donation-worker 2>/dev/null | grep -q "\"donation_id\":$DON_ID[,}]" \
+worker_logs_contain "\"donation_id\":${DON_ID}[,}]" \
   && pass "worker processou o evento da doação $DON_ID" || fail "evento da doação $DON_ID não processado"
 
 echo "6) DLQ (mensagem inválida)"
@@ -107,7 +121,7 @@ echo "7) Volunteer service"
 curl -fsS -X POST "$VOL/volunteers" -H 'Content-Type: application/json' \
   -d "{\"name\":\"Voluntario Smoke\",\"email\":\"vol-$EMAIL\",\"ngo_id\":$NGO_ID}" >/dev/null || fail "POST /volunteers"
 pass "POST /volunteers"
-curl -fsS "$VOL/volunteers/$NGO_ID" | grep -q "vol-$EMAIL" && pass "GET /volunteers/$NGO_ID (Query no GSI)" || fail "GET /volunteers"
+contains "$VOL/volunteers/$NGO_ID" "vol-$EMAIL" && pass "GET /volunteers/$NGO_ID (Query no GSI)" || fail "GET /volunteers"
 [ "$(http_status POST "$VOL/volunteers" '{"name":"X","email":"x","ngo_id":"abc"}')" = 422 ] \
   && pass "payload inválido -> 422" || fail "validação volunteer"
 

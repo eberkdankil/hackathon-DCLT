@@ -42,3 +42,6 @@ override.tf.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Terraform em container (scripts/lib.sh)
+.terraform-linux/

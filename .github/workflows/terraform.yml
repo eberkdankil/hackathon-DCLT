@@ -1,0 +1,139 @@
+# Terraform: qualidade e custo em todo PR; plan sob demanda.
+#
+#   validate — fmt, validate e tflint (ruleset AWS). Sem credenciais.
+#   cost     — Infracost: estimativa mensal no resumo do job (secret INFRACOST_API_KEY, gratuito).
+#   plan     — manual (workflow_dispatch) com as credenciais da sessão do Learner Lab nos secrets
+#              AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN (expiram a cada sessão).
+#
+# O apply NÃO roda no CI: o ambiente é efêmero e sobe por scripts/aws-up.sh numa sessão do lab.
+# O scan de segurança do Terraform (trivy config) está no security.yml.
+name: Terraform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - infra/terraform/**
+      - .github/workflows/terraform.yml
+  pull_request:
+    paths:
+      - infra/terraform/**
+      - .github/workflows/terraform.yml
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: Rodar terraform plan com as credenciais do Learner Lab (secrets)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TF_VERSION: 1.17.3
+  TF_DIR: infra/terraform/envs/dev
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  validate:
+    name: fmt · validate · tflint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff infra/terraform
+
+      - name: terraform validate
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.66.0
+
+      - name: tflint
+        working-directory: infra/terraform
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # evita rate limit ao baixar o ruleset AWS
+        run: |
+          tflint --init
+          tflint --recursive --config "$PWD/.tflint.hcl" --format compact
+
+  cost:
+    name: estimativa de custo (Infracost)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+      INFRACOST_IMAGE: infracost/infracost:ci-0.10.54@sha256:740949ff00c29c7985a5fa629275db499ffc13a01de44454ad077748a3907ef3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: infracost breakdown
+        run: |
+          if [ -z "$INFRACOST_API_KEY" ]; then
+            echo "::notice::Secret INFRACOST_API_KEY não configurado (chave gratuita em infracost.io) — estimativa pulada."
+            exit 0
+          fi
+          {
+            echo "### 💰 Estimativa de custo mensal — ambiente dev (24x7)"
+            echo '```'
+            docker run --rm -e INFRACOST_API_KEY -v "$PWD:/repo" -w /repo "$INFRACOST_IMAGE" \
+              breakdown --path "$TF_DIR" --no-color
+            echo '```'
+            echo "> O ambiente é efêmero: ligado ~4h por sessão, o custo real é uma fração disso."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  plan:
+    name: terraform plan (Learner Lab)
+    if: github.event_name == 'workflow_dispatch' && inputs.plan
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform plan
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text) || {
+            echo "::error::Credenciais AWS ausentes ou expiradas: atualize os secrets com a sessão atual do Learner Lab."
+            exit 1
+          }
+          terraform init -input=false -backend-config="bucket=solidarytech-tfstate-${account}"
+          # -lock=false: plan é só leitura e não deve travar quem está operando o lab
+          terraform plan -input=false -lock=false -no-color -out=tfplan | tee plan.txt
+          {
+            echo "### terraform plan — dev"
+            echo '```'
+            grep -E '^Plan:|No changes' plan.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
