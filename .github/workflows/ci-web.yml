@@ -51,7 +51,7 @@ jobs:
   image:
     needs: test
     permissions:
-      contents: read
+      contents: write # o job "promote" grava a nova tag no overlay dev (o build segue só com leitura)
       packages: write
       id-token: write
       security-events: write

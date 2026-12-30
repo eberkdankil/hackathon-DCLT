@@ -135,12 +135,35 @@ resource "aws_eks_node_group" "apps" {
     # o cluster autoscaler / Karpenter ajusta desired_size em runtime
     ignore_changes = [scaling_config[0].desired_size]
   }
+
+  # nós nascem com o CNI já em prefix delegation (max-pods correto)
+  depends_on = [aws_eks_addon.vpc_cni]
 }
 
 # ---------------------------------------------------------------- add-ons gerenciados
 
+# VPC CNI criado ANTES dos nós, já configurado:
+#   - prefix delegation: cada ENI recebe blocos /28 → até 110 pods por nó (sem isso, um
+#     t3.medium comporta só 17 pods e o cluster lota com ArgoCD + observabilidade);
+#     o node group calcula o max-pods com base nessa configuração ao ser criado.
+#   - enableNetworkPolicy: aplica as NetworkPolicies dos manifests (default deny).
+resource "aws_eks_addon" "vpc_cni" {
+  cluster_name                = aws_eks_cluster.this.name
+  addon_name                  = "vpc-cni"
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
+  configuration_values = jsonencode({
+    enableNetworkPolicy = "true"
+    env = {
+      ENABLE_PREFIX_DELEGATION = "true"
+      WARM_PREFIX_TARGET       = "1"
+    }
+  })
+  tags = var.tags
+}
+
 resource "aws_eks_addon" "this" {
-  for_each = toset(["vpc-cni", "kube-proxy", "coredns", "metrics-server"])
+  for_each = toset(["kube-proxy", "coredns", "metrics-server"])
 
   cluster_name                = aws_eks_cluster.this.name
   addon_name                  = each.key

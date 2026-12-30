@@ -1,0 +1,27 @@
+# Ambiente dev no EKS (Learner Lab). Sincronizado pelo ArgoCD (Application solidarytech-dev).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# o namespace da base não vale para os recursos adicionados aqui (ExternalSecret, Ingress)
+namespace: solidarytech
+
+resources:
+  - ../../base
+  - external-secret.yaml
+  - ingress.yaml
+
+# Tags imutáveis por commit. O CI (_image.yml, job "promote") atualiza o newTag
+# de cada imagem a cada push em main — é este commit que o ArgoCD aplica.
+images:
+  - name: solidarytech-ngo
+    newName: ghcr.io/eberkdankil/solidarytech-ngo
+    newTag: main
+  - name: solidarytech-donation
+    newName: ghcr.io/eberkdankil/solidarytech-donation
+    newTag: main
+  - name: solidarytech-volunteer
+    newName: ghcr.io/eberkdankil/solidarytech-volunteer
+    newTag: main
+  - name: solidarytech-web
+    newName: ghcr.io/eberkdankil/solidarytech-web
+    newTag: main

@@ -1,0 +1,98 @@
+# Zero trust dentro do namespace: tudo bloqueado por padrão e cada caminho liberado
+# explicitamente — exatamente as setas do diagrama de arquitetura.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Internet (ALB) -> web: única entrada pública
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-from-anywhere
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+---
+# web -> ngo-service e donation-service -> ngo-service (validação de ONG)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ngo-service
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ngo-service
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: donation-service
+      ports:
+        - { protocol: TCP, port: 8081 }
+---
+# web -> donation-service
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-donation-service
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: donation-service
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+      ports:
+        - { protocol: TCP, port: 8082 }
+---
+# web -> volunteer-service
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-volunteer-service
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: volunteer-service
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+      ports:
+        - { protocol: TCP, port: 8083 }
+---
+# web -> health do worker (painel de bastidores)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-worker-health
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: donation-worker
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+      ports:
+        - { protocol: TCP, port: 8090 }

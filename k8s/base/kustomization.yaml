@@ -1,0 +1,30 @@
+# Base comum a todos os ambientes. Os overlays definem: imagens (registry/tag),
+# o Secret "solidarytech-app" (configuração por ambiente) e a forma de entrada (Ingress).
+#
+# Build: kubectl kustomize --load-restrictor LoadRestrictionsNone k8s/overlays/<env>
+# (o configMapGenerator lê os init.sql dos serviços, fora desta pasta: fonte única de verdade)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: solidarytech
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: solidarytech
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - ngo-service.yaml
+  - donation-service.yaml
+  - donation-worker.yaml
+  - volunteer-service.yaml
+  - web.yaml
+  - migrations.yaml
+  - network-policies.yaml
+
+configMapGenerator:
+  - name: db-migrations
+    files:
+      - ngo-init.sql=../../ngo-service/db/init.sql
+      - donation-init.sql=../../donation-service/db/init.sql

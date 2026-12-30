@@ -1,0 +1,70 @@
+# Manifests Kubernetes e GitOps: renderiza os overlays e valida contra os schemas do
+# Kubernetes e dos CRDs (ArgoCD, External Secrets). O scan de segurança (trivy config)
+# está no security.yml.
+name: Kubernetes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - k8s/**
+      - gitops/**
+      - "*/db/init.sql"
+      - local/elasticmq/**
+      - .github/workflows/k8s.yml
+  pull_request:
+    paths:
+      - k8s/**
+      - gitops/**
+      - "*/db/init.sql"
+      - local/elasticmq/**
+      - .github/workflows/k8s.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0-alpine@sha256:6b90a5f23d846140ce0194fe050b1995e546eba938f3a6bf10c039dd5e24588f
+  K8S_VERSION: 1.37.0
+  CRD_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+
+jobs:
+  validate:
+    name: kustomize · kubeconform
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Renderizar overlays
+        run: |
+          mkdir -p rendered
+          for overlay in dev local; do
+            kubectl kustomize --load-restrictor LoadRestrictionsNone "k8s/overlays/$overlay" > "rendered/$overlay.yaml"
+            echo "$overlay: $(grep -c '^kind:' "rendered/$overlay.yaml") objetos"
+          done
+
+      - name: kubeconform (schemas K8s + CRDs)
+        run: |
+          kubeconform() {
+            docker run --rm -v "$PWD:/w" -w /w "$KUBECONFORM_IMAGE" -strict -summary \
+              -kubernetes-version "$K8S_VERSION" -schema-location default -schema-location "$CRD_SCHEMAS" "$@"
+          }
+          kubeconform rendered/
+          # o patch do argocd-cm não é um recurso completo
+          kubeconform -ignore-filename-pattern 'bootstrap/' gitops/
+
+      - name: Imagens sem tag mutável
+        run: |
+          # em dev, só tags imutáveis (sha-*) ou o "main" inicial antes da primeira promoção
+          if grep -E '^\s+image: .*:latest$' rendered/dev.yaml; then
+            echo "::error::imagem com tag latest no overlay dev"
+            exit 1
+          fi

@@ -1,0 +1,30 @@
+# A aplicação: k8s/overlays/dev. Cada commit do CI com uma nova tag de imagem vira deploy.
+# selfHeal: qualquer mudança feita à mão no cluster é revertida para o que está no git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: solidarytech-dev
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: solidarytech
+  source:
+    repoURL: https://github.com/eberkdankil/hackathon-DCLT.git
+    targetRevision: main
+    path: k8s/overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: solidarytech
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    retry:
+      limit: 10
+      backoff: { duration: 15s, factor: 2, maxDuration: 3m }
+  # o HPA controla as réplicas: o ArgoCD não deve "corrigir" o valor de volta
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]

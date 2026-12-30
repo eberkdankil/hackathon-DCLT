@@ -1,0 +1,17 @@
+# Aplicado pelo scripts/gitops-bootstrap.sh no ConfigMap argocd-cm.
+data:
+  # Os overlays leem os init.sql dos serviços (fora da pasta do kustomize): fonte única.
+  kustomize.buildOptions: --load-restrictor LoadRestrictionsNone
+  # Saúde de Application filha: faz as sync-waves do app-of-apps esperarem a onda
+  # anterior ficar saudável (plataforma antes da aplicação).
+  resource.customizations.health.argoproj.io_Application: |
+    hs = {}
+    hs.status = "Progressing"
+    hs.message = ""
+    if obj.status ~= nil and obj.status.health ~= nil then
+      hs.status = obj.status.health.status
+      if obj.status.health.message ~= nil then
+        hs.message = obj.status.health.message
+      end
+    end
+    return hs

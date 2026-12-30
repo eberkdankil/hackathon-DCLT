@@ -1,0 +1,35 @@
+# Cria o ALB a partir do Ingress do "web". Sem IRSA no Learner Lab, o controller usa a
+# LabRole do nó via IMDSv2 (hop limit 2) e descobre região e VPC pelo metadata.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-aws-load-balancer-controller
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: solidarytech
+  source:
+    repoURL: https://aws.github.io/eks-charts
+    chart: aws-load-balancer-controller
+    targetRevision: 3.8.0
+    helm:
+      valuesObject:
+        clusterName: solidarytech-dev
+        replicaCount: 1 # dev; 2 em prod
+        serviceAccount:
+          create: true
+          name: aws-load-balancer-controller
+        resources:
+          requests: { cpu: 50m, memory: 96Mi }
+          limits: { memory: 256Mi }
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    retry:
+      limit: 10
+      backoff: { duration: 15s, factor: 2, maxDuration: 3m }

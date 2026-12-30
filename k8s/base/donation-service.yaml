@@ -1,0 +1,133 @@
+# donation-service — hot path da plataforma: mais réplicas, espalhadas por zona.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: donation-service
+  labels:
+    app.kubernetes.io/name: donation-service
+    app.kubernetes.io/component: api
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: donation-service
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: donation-service
+        app.kubernetes.io/component: api
+    spec:
+      automountServiceAccountToken: false
+      # > SHUTDOWN_TIMEOUT (20s) + preStop (5s): o servidor drena as requisições e o
+      # relay do outbox publica os eventos pendentes antes de o pod morrer.
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # usuário nonroot da imagem distroless
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: donation-service
+      containers:
+        - name: app
+          image: solidarytech-donation:set-by-overlay
+          ports:
+            - name: http
+              containerPort: 8082
+          env:
+            - name: PORT
+              value: "8082"
+            - name: NGO_SERVICE_URL
+              value: http://ngo-service:8081
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: solidarytech-app, key: DONATION_DATABASE_URL }
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef: { name: solidarytech-app, key: REDIS_URL }
+            - name: AWS_SQS_URL
+              valueFrom:
+                secretKeyRef: { name: solidarytech-app, key: AWS_SQS_URL }
+            - name: AWS_REGION
+              valueFrom:
+                secretKeyRef: { name: solidarytech-app, key: AWS_REGION }
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /readyz, port: http } # 503 já no início do shutdown
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 } # nativo do K8s: a imagem distroless não tem shell
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: donation-service
+  labels:
+    app.kubernetes.io/name: donation-service
+spec:
+  selector:
+    app.kubernetes.io/name: donation-service
+  ports:
+    - name: http
+      port: 8082
+      targetPort: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: donation-service
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: donation-service
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 60 } # escala antes: componente crítico
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300 # evita "flapping" após picos
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: donation-service
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: donation-service

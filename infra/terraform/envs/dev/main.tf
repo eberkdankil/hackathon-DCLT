@@ -92,6 +92,37 @@ module "dynamodb" {
   tags                   = { Service = "volunteer" }
 }
 
+# ---------------------------------------------------------------- configuração da aplicação
+# Tudo que muda a cada ambiente (endpoints, senhas, IDs de conta) vai para UM segredo no
+# Secrets Manager. No cluster, o External Secrets Operator o transforma no Secret
+# "solidarytech-app" — nenhum valor sensível ou específico de conta fica no git.
+locals {
+  app_config = {
+    DONATION_DATABASE_URL = "postgres://${module.rds.username}:${module.rds.password}@${module.rds.address}:5432/donation_db?sslmode=require"
+    NGO_DATABASE_URL      = "postgres://${module.rds.username}:${module.rds.password}@${module.rds.address}:5432/ngo_db?sslmode=require"
+    REDIS_URL             = module.cache.url
+    AWS_SQS_URL           = module.messaging.queue_url
+    AWS_DYNAMODB_TABLE    = module.dynamodb.table_name
+    AWS_REGION            = var.region
+  }
+}
+
+resource "aws_secretsmanager_secret" "app" {
+  count = var.create_secrets ? 1 : 0
+
+  name                    = "${local.name}/app"
+  description             = "Configuração da aplicação SolidaryTech (lida pelo External Secrets Operator)"
+  recovery_window_in_days = var.ephemeral ? 0 : 7
+  tags                    = { Service = "platform" }
+}
+
+resource "aws_secretsmanager_secret_version" "app" {
+  count = var.create_secrets ? 1 : 0
+
+  secret_id     = aws_secretsmanager_secret.app[0].id
+  secret_string = jsonencode(local.app_config)
+}
+
 module "finops" {
   source = "../../modules/finops"
   count  = var.enable_budgets ? 1 : 0

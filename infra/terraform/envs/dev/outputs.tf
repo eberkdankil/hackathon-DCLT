@@ -42,15 +42,13 @@ output "nat_public_ips" {
   value = module.network.nat_public_ips
 }
 
-# Configuração para os manifests do Kubernetes (Fase 4). Sensível: contém senhas.
+output "app_config_secret_name" {
+  description = "Segredo lido pelo External Secrets Operator (ClusterSecretStore aws-secrets-manager)."
+  value       = var.create_secrets ? aws_secretsmanager_secret.app[0].name : null
+}
+
+# Mesma configuração do segredo, para depuração local. Sensível: contém senhas.
 output "app_config" {
   sensitive = true
-  value = {
-    DONATION_DATABASE_URL = "postgres://${module.rds.username}:${module.rds.password}@${module.rds.address}:5432/donation_db?sslmode=require"
-    NGO_DATABASE_URL      = "postgres://${module.rds.username}:${module.rds.password}@${module.rds.address}:5432/ngo_db?sslmode=require"
-    REDIS_URL             = module.cache.url
-    AWS_SQS_URL           = module.messaging.queue_url
-    AWS_DYNAMODB_TABLE    = module.dynamodb.table_name
-    AWS_REGION            = var.region
-  }
+  value     = local.app_config
 }

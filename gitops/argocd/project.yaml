@@ -1,0 +1,29 @@
+# Limita o que as Applications da SolidaryTech podem fazer: só este repositório e os
+# charts de plataforma, só os namespaces esperados.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: solidarytech
+  namespace: argocd
+spec:
+  description: Plataforma SolidaryTech (hackathon)
+  sourceRepos:
+    - https://github.com/eberkdankil/hackathon-DCLT.git
+    - https://aws.github.io/eks-charts
+    - https://charts.external-secrets.io
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: solidarytech }
+    - { server: https://kubernetes.default.svc, namespace: kube-system }
+    - { server: https://kubernetes.default.svc, namespace: external-secrets }
+    - { server: https://kubernetes.default.svc, namespace: argocd }
+  # recursos de cluster que a plataforma precisa criar
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }
+    - { group: apiextensions.k8s.io, kind: CustomResourceDefinition }
+    - { group: rbac.authorization.k8s.io, kind: ClusterRole }
+    - { group: rbac.authorization.k8s.io, kind: ClusterRoleBinding }
+    - { group: admissionregistration.k8s.io, kind: ValidatingWebhookConfiguration }
+    - { group: admissionregistration.k8s.io, kind: MutatingWebhookConfiguration }
+    - { group: networking.k8s.io, kind: IngressClass }
+    - { group: elbv2.k8s.aws, kind: IngressClassParams }
+    - { group: external-secrets.io, kind: ClusterSecretStore }

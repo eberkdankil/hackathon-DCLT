@@ -1,0 +1,22 @@
+# App-of-apps: a única coisa aplicada à mão (pelo scripts/gitops-bootstrap.sh).
+# Daqui em diante, tudo que está em gitops/argocd/apps/ é sincronizado a partir do git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: solidarytech
+  source:
+    repoURL: https://github.com/eberkdankil/hackathon-DCLT.git
+    targetRevision: main
+    path: gitops/argocd/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

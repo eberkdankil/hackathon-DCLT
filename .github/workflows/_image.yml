@@ -2,6 +2,7 @@
 #
 #   PR / branch:  build -> Trivy (falha em HIGH/CRITICAL com correção) -> relatório
 #   push em main: ... + push no GHCR + SBOM (SPDX) + assinatura e atestado com cosign (keyless/OIDC)
+#                 + promoção GitOps: nova tag no overlay k8s/overlays/dev (ArgoCD faz o deploy)
 #
 # Usado por ci-<serviço>.yml. As actions são fixadas por SHA de commit (supply chain);
 # o Dependabot mantém as versões atualizadas.
@@ -45,7 +46,8 @@ jobs:
       image: ${{ steps.name.outputs.image }}
       digest: ${{ steps.push.outputs.digest }}
     env:
-      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      # publica em push na main ou em execução manual (Run workflow) a partir da main
+      PUBLISH: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,3 +176,44 @@ jobs:
             echo
             echo "Verificar: \`cosign verify $REF --certificate-identity-regexp 'https://github.com/${GITHUB_REPOSITORY}/' --certificate-oidc-issuer https://token.actions.githubusercontent.com\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------- GitOps: promove a nova imagem para o ambiente dev ----------------
+  # Grava a tag imutável no overlay k8s/overlays/dev — o ArgoCD vê o commit e faz o deploy.
+  # O CI nunca fala com o cluster (modelo pull): não precisa de credencial do Kubernetes.
+  promote:
+    name: promover para dev · ${{ inputs.service }}
+    needs: image
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # commit da nova tag no overlay
+    # serializa as promoções dos 4 pipelines (que rodam em paralelo) — evita conflito de push
+    concurrency:
+      group: gitops-promote-dev
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Atualizar tag no overlay dev
+        env:
+          SERVICE: ${{ inputs.service }}
+        run: |
+          tag="sha-${GITHUB_SHA::7}" # mesmo formato do docker/metadata-action (type=sha)
+          file=k8s/overlays/dev/kustomization.yaml
+          yq -i "(.images[] | select(.name == \"solidarytech-${SERVICE}\")).newTag = \"${tag}\"" "$file"
+          if git diff --quiet; then
+            echo "tag já era ${tag}: nada a promover"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy(dev): solidarytech-${SERVICE} ${tag} [skip ci]"
+          for attempt in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin HEAD:main && break
+            echo "push concorrente; nova tentativa ($attempt)"
+            sleep $((attempt * 3))
+          done
+          echo "### 🚀 solidarytech-${SERVICE} → ${tag} promovida para dev (ArgoCD sincroniza)" >> "$GITHUB_STEP_SUMMARY"

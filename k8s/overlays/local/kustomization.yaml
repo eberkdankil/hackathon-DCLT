@@ -1,0 +1,78 @@
+# Ambiente local em kind: valida os manifests de ponta a ponta sem AWS.
+# Postgres, Redis, ElasticMQ (SQS) e DynamoDB Local rodam dentro do cluster.
+# Uso: bash scripts/kind-up.sh
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# o namespace da base não vale para os recursos adicionados aqui (dependencies.yaml)
+namespace: solidarytech
+
+resources:
+  - ../../base
+  - dependencies.yaml
+
+images:
+  - name: solidarytech-ngo
+    newName: solidarytech-ngo-service
+    newTag: local
+  - name: solidarytech-donation
+    newName: solidarytech-donation-service
+    newTag: local
+  - name: solidarytech-volunteer
+    newName: solidarytech-volunteer-service
+    newTag: local
+  - name: solidarytech-web
+    newName: solidarytech-web
+    newTag: local
+
+# Valores de desenvolvimento (bancos efêmeros dentro do cluster): não são segredos reais.
+secretGenerator:
+  - name: solidarytech-app
+    literals:
+      - NGO_DATABASE_URL=postgres://solidary:solidary@postgres:5432/ngo_db?sslmode=disable
+      - DONATION_DATABASE_URL=postgres://solidary:solidary@postgres:5432/donation_db?sslmode=disable
+      - REDIS_URL=redis://redis:6379/0
+      - AWS_SQS_URL=http://elasticmq:9324/000000000000/solidary-donations
+      - AWS_DYNAMODB_TABLE=SolidaryTechVolunteers
+      - AWS_REGION=us-east-1
+
+configMapGenerator:
+  - name: elasticmq-config
+    files:
+      - elasticmq.conf=../../../local/elasticmq/elasticmq.conf # mesmo arquivo do docker-compose
+
+patches:
+  # SDKs da AWS apontando para os emuladores, com credenciais fictícias
+  - target: { kind: Deployment, name: "donation-(service|worker)" }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AWS_ENDPOINT_URL_SQS, value: "http://elasticmq:9324" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AWS_ACCESS_KEY_ID, value: local }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AWS_SECRET_ACCESS_KEY, value: local }
+  - target: { kind: Deployment, name: donation-worker }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: WORKER_RETRY_BASE, value: 1s }
+  - target: { kind: Deployment, name: volunteer-service }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AWS_ENDPOINT_URL_DYNAMODB, value: "http://dynamodb:8000" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AWS_ACCESS_KEY_ID, value: local }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AWS_SECRET_ACCESS_KEY, value: local }
+  # kind tem um nó e pouca memória: 1 réplica basta para validar
+  - target: { kind: HorizontalPodAutoscaler }
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
