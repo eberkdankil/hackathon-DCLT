@@ -21,4 +21,4 @@ images:
     newTag: sha-af3c45f
   - name: solidarytech-web
     newName: ghcr.io/eberkdankil/solidarytech-web
-    newTag: main
+    newTag: sha-af3c45f
