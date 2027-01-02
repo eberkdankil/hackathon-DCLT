@@ -12,7 +12,7 @@ resources:
 images:
   - name: solidarytech-ngo
     newName: ghcr.io/eberkdankil/solidarytech-ngo
-    newTag: sha-af3c45f
+    newTag: sha-aeeac53
   - name: solidarytech-donation
     newName: ghcr.io/eberkdankil/solidarytech-donation
     newTag: sha-cc1151e
