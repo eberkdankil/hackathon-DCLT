@@ -18,7 +18,7 @@ images:
     newTag: sha-cc1151e
   - name: solidarytech-volunteer
     newName: ghcr.io/eberkdankil/solidarytech-volunteer
-    newTag: sha-af3c45f
+    newTag: sha-aeeac53
   - name: solidarytech-web
     newName: ghcr.io/eberkdankil/solidarytech-web
     newTag: sha-cc1151e
