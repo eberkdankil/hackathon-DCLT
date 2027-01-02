@@ -57,7 +57,9 @@ setup_kubeconfig() {
 # Testa o acesso à API do Kubernetes e explica a causa mais comum de falha.
 check_kube_api() {
   local err
-  if err=$(kubectl get --raw /readyz 2>&1); then
+  # Uma leitura comum da API (autenticação + RBAC), e não /readyz: no EKS esse endpoint pode
+  # responder NotFound mesmo com o cluster saudável e o kubectl funcionando.
+  if err=$(kubectl get namespace default -o name --request-timeout=20s 2>&1); then
     return 0
   fi
   if grep -q "x509" <<<"$err"; then
@@ -95,7 +97,8 @@ tf_in() {
     terraform -chdir="$dir" "$@"
     return
   fi
-  command -v docker >/dev/null 2>&1 || die "TF_RUNNER=docker exige Docker em execução."
+  command -v docker >/dev/null 2>&1 || die "TF_RUNNER=docker exige Docker instalado."
+  docker info >/dev/null 2>&1 || die "Docker não está rodando: abra o Docker Desktop, espere ficar 'running' e rode de novo."
   local repo aws_dir tty=()
   repo=$(pwd)
   aws_dir="$HOME/.aws"

@@ -23,6 +23,21 @@ resources:
   - migrations.yaml
   - network-policies.yaml
 
+# Ondas do ArgoCD: segredos (-1) → migração (0) → Deployments (1) → HPA/PDB (2).
+# HPA e PDB precisam vir DEPOIS do Deployment: um HPA sem alvo fica Degraded, o ArgoCD
+# não avança de onda e os Deployments nunca são criados (deadlock visto no EKS).
+patches:
+  - target: { kind: HorizontalPodAutoscaler }
+    patch: |
+      - op: add
+        path: /metadata/annotations
+        value: { argocd.argoproj.io/sync-wave: "2" }
+  - target: { kind: PodDisruptionBudget }
+    patch: |
+      - op: add
+        path: /metadata/annotations
+        value: { argocd.argoproj.io/sync-wave: "2" }
+
 configMapGenerator:
   - name: db-migrations
     files:
