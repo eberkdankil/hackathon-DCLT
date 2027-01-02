@@ -1,0 +1,50 @@
+# OpenTelemetry Collector (gateway): ponto único de entrada da telemetria das aplicações.
+# Trocar de backend (Datadog, New Relic, Grafana Cloud) = trocar exporters aqui, sem
+# mexer em nenhum serviço.
+fullnameOverride: otel-collector
+mode: deployment
+replicaCount: 1
+
+image:
+  repository: otel/opentelemetry-collector-contrib
+
+# adiciona k8s.pod.name, k8s.namespace.name, k8s.node.name... a cada sinal
+presets:
+  kubernetesAttributes:
+    enabled: true
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 512Mi }
+
+config:
+  processors:
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+    batch: {}
+  exporters:
+    otlp_http/prometheus:
+      endpoint: http://kps-prometheus.observability.svc.cluster.local:9090/api/v1/otlp
+      tls: { insecure: true }
+    otlp_grpc/tempo:
+      endpoint: tempo.observability.svc.cluster.local:4317
+      tls: { insecure: true }
+    otlp_http/loki:
+      endpoint: http://loki.observability.svc.cluster.local:3100/otlp
+      tls: { insecure: true }
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp_grpc/tempo]
+      metrics:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp_http/prometheus]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp_http/loki]

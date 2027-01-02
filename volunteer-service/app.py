@@ -15,11 +15,13 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request
+from opentelemetry import metrics
 from werkzeug.exceptions import HTTPException
 
 import server_timing
 from logging_config import configure_logging
 from server_timing import record
+from telemetry import current_trace_ids, setup_telemetry
 from validation import validate_volunteer
 
 log = logging.getLogger("volunteer-service")
@@ -79,6 +81,14 @@ def create_app(table=None):
     app.json.ensure_ascii = False
     app.json.sort_keys = False
 
+    # antes do cliente boto3: o BotocoreInstrumentor precisa estar ativo ao criar a tabela
+    setup_telemetry(app, "volunteer-service", instrument=("botocore",))
+    volunteers_registered = metrics.get_meter("volunteer-service").create_counter(
+        "volunteers.registered", unit="{volunteer}", description="Voluntários inscritos"
+    )
+    # série exportada valendo 0: sem isso o contador nasce com 1 e rate()/increase() perdem esse evento
+    volunteers_registered.add(0)
+
     table = table if table is not None else build_table()
     ngo_index = os.getenv("AWS_DYNAMODB_NGO_INDEX", "ngo_id-index")
 
@@ -91,6 +101,9 @@ def create_app(table=None):
     @app.after_request
     def _finish(response):
         response.headers["X-Request-ID"] = g.get("request_id", "")
+        trace_id, _ = current_trace_ids()
+        if trace_id:
+            response.headers["X-Trace-Id"] = trace_id
         if timings := server_timing.header():
             response.headers["Server-Timing"] = timings
         level = logging.DEBUG if request.path in QUIET_PATHS else logging.INFO
@@ -161,6 +174,7 @@ def create_app(table=None):
             table.put_item(Item=item)
         finally:
             record("dynamodb", "put-item", start)
+        volunteers_registered.add(1)
         log.info(
             "voluntário registrado",
             extra={

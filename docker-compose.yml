@@ -9,6 +9,12 @@
 
 name: solidarytech
 
+# OpenTelemetry → stack Grafana local (serviço lgtm). Grafana: http://localhost:3000
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment=local
+  OTEL_SEMCONV_STABILITY_OPT_IN: http # Flask emite http.server.request.duration (igual ao Go)
+
 x-aws-local: &aws-local
   AWS_REGION: us-east-1
   AWS_ACCESS_KEY_ID: local
@@ -91,6 +97,7 @@ services:
       context: ./ngo-service
       secrets: [extra_ca]
     environment:
+      <<: *otel
       PORT: "8081"
       DATABASE_URL: postgres://solidary:solidary@postgres:5432/ngo_db
       REDIS_URL: redis://redis:6379/0
@@ -113,7 +120,7 @@ services:
       secrets: [extra_ca]
     image: solidarytech-donation-service
     environment:
-      <<: *aws-local
+      <<: [*aws-local, *otel]
       PORT: "8082"
       DATABASE_URL: postgres://solidary:solidary@postgres:5432/donation_db
       REDIS_URL: redis://redis:6379/0
@@ -135,7 +142,7 @@ services:
     image: solidarytech-donation-service
     entrypoint: ["/donation-worker"]
     environment:
-      <<: *aws-local
+      <<: [*aws-local, *otel]
       REDIS_URL: redis://redis:6379/0
       AWS_SQS_URL: http://elasticmq:9324/000000000000/solidary-donations
       AWS_ENDPOINT_URL_SQS: http://elasticmq:9324
@@ -153,7 +160,7 @@ services:
       context: ./volunteer-service
       secrets: [extra_ca]
     environment:
-      <<: *aws-local
+      <<: [*aws-local, *otel]
       PORT: "8083"
       AWS_DYNAMODB_TABLE: SolidaryTechVolunteers
       AWS_ENDPOINT_URL_DYNAMODB: http://dynamodb:8000
@@ -177,6 +184,17 @@ services:
       - "8080:8080"
     # Sem depends_on de propósito: o gateway resolve os serviços por requisição,
     # sobe mesmo com algum fora do ar e mostra isso no painel de bastidores.
+
+  # Observabilidade local tudo-em-um: OTel Collector + Prometheus + Tempo + Loki + Grafana.
+  # Grafana: http://localhost:3000 (admin/admin) · dashboards em observability/dashboards/
+  lgtm:
+    image: grafana/otel-lgtm:0.44.0
+    ports:
+      - "3000:3000" # Grafana
+      - "4318:4318" # OTLP/HTTP (para rodar os serviços fora do compose)
+    volumes:
+      - ./observability/local/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/solidarytech.yaml:ro
+      - ./observability/dashboards:/var/lib/solidarytech-dashboards:ro
 
 volumes:
   postgres-data:

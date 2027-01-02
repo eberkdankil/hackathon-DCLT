@@ -37,6 +37,12 @@ secretGenerator:
       - AWS_REGION=us-east-1
 
 configMapGenerator:
+  # Telemetria → container grafana/otel-lgtm na rede do kind (criado pelo kind-up.sh)
+  - name: solidarytech-otel
+    literals:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://solidarytech-lgtm:4318
+      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=kind
+      - OTEL_SEMCONV_STABILITY_OPT_IN=http
   - name: elasticmq-config
     files:
       - elasticmq.conf=../../../local/elasticmq/elasticmq.conf # mesmo arquivo do docker-compose

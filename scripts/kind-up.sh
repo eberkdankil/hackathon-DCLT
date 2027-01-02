@@ -50,6 +50,22 @@ else
   "$KIND" create cluster --name "$CLUSTER" --wait 120s
 fi
 
+repo=$(pwd)
+if command -v cygpath >/dev/null 2>&1; then repo=$(cygpath -m "$repo"); fi
+
+# ---------------------------------------------------------------- observabilidade
+# Fora do cluster (container na rede "kind"), como o otel-lgtm do docker-compose.
+# Os pods resolvem "solidarytech-lgtm" via DNS do Docker. Grafana: http://localhost:3001
+LGTM=solidarytech-lgtm
+if ! grep -qx "$LGTM" <<<"$(docker ps --format '{{.Names}}')"; then
+  log "Observabilidade local ($LGTM na rede kind)"
+  docker rm -f "$LGTM" >/dev/null 2>&1 || true
+  MSYS_NO_PATHCONV=1 docker run -d --name "$LGTM" --network kind -p 3001:3000 \
+    -v "$repo/observability/local/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/solidarytech.yaml:ro" \
+    -v "$repo/observability/dashboards:/var/lib/solidarytech-dashboards:ro" \
+    grafana/otel-lgtm:0.44.0 >/dev/null
+fi
+
 # ---------------------------------------------------------------- imagens
 log "Imagens da aplicação (build do docker compose → tag :local)"
 docker compose build >/dev/null
@@ -71,18 +87,15 @@ done
 KCFG="$HOME/.solidarytech/kind-$CLUSTER.kubeconfig"
 "$KIND" get kubeconfig --internal --name "$CLUSTER" >"$KCFG"
 
-repo=$(pwd)
 kcfg_mount="$KCFG"
-if command -v cygpath >/dev/null 2>&1; then
-  repo=$(cygpath -m "$repo")
-  kcfg_mount=$(cygpath -m "$KCFG")
-fi
+if command -v cygpath >/dev/null 2>&1; then kcfg_mount=$(cygpath -m "$KCFG"); fi
 
 log "Aplicando k8s/overlays/local e rodando o smoke test no cluster"
 MSYS_NO_PATHCONV=1 docker run --rm --network kind \
-  -v "$repo:/repo:ro" -v "$kcfg_mount:/kubeconfig:ro" -e KUBECONFIG=/kubeconfig \
+  -v "$repo:/repo:ro" -v "$kcfg_mount:/kubeconfig:ro" -e KUBECONFIG=/kubeconfig -e LGTM_URL="http://$LGTM:3000" \
   -w /repo "$KUBECTL_IMAGE" bash scripts/k8s-smoke.sh --apply
 
 echo
+echo "Grafana (traces, métricas, logs e dashboards do cluster kind): http://localhost:3001"
 echo "Para usar kubectl neste cluster sem depender do TLS do host:"
 echo "  docker run --rm -it --network kind -v \"$kcfg_mount:/kubeconfig:ro\" -e KUBECONFIG=/kubeconfig $KUBECTL_IMAGE kubectl -n solidarytech get pods"

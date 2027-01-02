@@ -13,6 +13,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws"
 
 	"donation-service/internal/outbox"
 )
@@ -22,6 +23,7 @@ func NewSQSClient(ctx context.Context, region string) (*sqs.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("carregar configuração AWS: %w", err)
 	}
+	otelaws.AppendMiddlewares(&cfg.APIOptions) // spans das chamadas ao SQS
 	return sqs.NewFromConfig(cfg), nil
 }
 
@@ -34,13 +36,18 @@ type SQSPublisher struct {
 func (p *SQSPublisher) PublishBatch(ctx context.Context, msgs []outbox.Message) (map[int64]error, error) {
 	entries := make([]types.SendMessageBatchRequestEntry, 0, len(msgs))
 	for _, m := range msgs {
+		attrs := map[string]types.MessageAttributeValue{
+			"event_type": {DataType: aws.String("String"), StringValue: aws.String(m.EventType)},
+			"event_id":   {DataType: aws.String("String"), StringValue: aws.String(m.EventID)},
+		}
+		// traceparent/tracestate: o worker continua o trace (limite do SQS: 10 atributos)
+		for k, v := range m.PublishContext {
+			attrs[k] = types.MessageAttributeValue{DataType: aws.String("String"), StringValue: aws.String(v)}
+		}
 		entries = append(entries, types.SendMessageBatchRequestEntry{
-			Id:          aws.String(strconv.FormatInt(m.ID, 10)),
-			MessageBody: aws.String(string(m.Payload)),
-			MessageAttributes: map[string]types.MessageAttributeValue{
-				"event_type": {DataType: aws.String("String"), StringValue: aws.String(m.EventType)},
-				"event_id":   {DataType: aws.String("String"), StringValue: aws.String(m.EventID)},
-			},
+			Id:                aws.String(strconv.FormatInt(m.ID, 10)),
+			MessageBody:       aws.String(string(m.Payload)),
+			MessageAttributes: attrs,
 		})
 	}
 

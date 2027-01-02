@@ -20,4 +20,4 @@ ignore = [
 "**/tests/**" = ["S101", "S105", "S106"] # assert e valores fixos em testes
 
 [lint.isort]
-known-local-folder = ["app", "cache", "logging_config", "server_timing", "validation", "wsgi"]
+known-local-folder = ["app", "cache", "logging_config", "server_timing", "telemetry", "validation", "wsgi"]

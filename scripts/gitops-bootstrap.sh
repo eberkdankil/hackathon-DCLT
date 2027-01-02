@@ -38,7 +38,7 @@ kubectl -n argocd rollout status statefulset/argocd-application-controller --tim
 echo "ArgoCD pronto"
 
 log "App-of-apps"
-kubectl apply -f gitops/argocd/project.yaml -f gitops/argocd/root.yaml
+kubectl apply -f gitops/argocd/project-platform.yaml -f gitops/argocd/project.yaml -f gitops/argocd/root.yaml
 
 log "Aguardando a plataforma e a aplicação (ALB, segredos, migração, rollouts)"
 for _ in $(seq 1 90); do
@@ -63,3 +63,5 @@ log "GitOps no ar em $((ELAPSED / 60))min$((ELAPSED % 60))s"
 echo "Plataforma:  http://${URL:-<ALB ainda provisionando>}   (o DNS do ALB pode levar ~2 min)"
 echo "ArgoCD UI:   kubectl -n argocd port-forward svc/argocd-server 8443:443  →  https://localhost:8443"
 echo "             usuário admin · senha: $(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)"
+echo "Grafana:     kubectl -n observability port-forward svc/grafana 3000:80  →  http://localhost:3000"
+echo "             usuário admin · senha: $(kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' 2>/dev/null | base64 -d)"

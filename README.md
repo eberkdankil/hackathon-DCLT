@@ -156,6 +156,7 @@ docker compose down -v          # derruba e apaga os dados
 | Componente | Endereço no host |
 |---|---|
 | **Front-end + gateway** | **`localhost:8080`** |
+| **Grafana** (traces, métricas, logs, dashboards) | **`localhost:3000`** |
 | NGO / Donation / Volunteer | `localhost:8081` / `:8082` / `:8083` |
 | PostgreSQL (`solidary`/`solidary`) | `localhost:5433` |
 | Redis | `localhost:6379` |
@@ -417,6 +418,11 @@ Ferramentas sugeridas:
 - Prometheus
 - Datadog
 - New Relic
+
+> ✅ **Implementado** com OpenTelemetry nos 3 serviços (traces, métricas e logs via OTLP, correlacionados por
+> `trace_id`). O trace de uma doação atravessa a parte assíncrona: API → ngo-service → Postgres → outbox → SQS → worker.
+> Local: `docker compose up` e Grafana em **http://localhost:3000** (3 dashboards prontos). No EKS: OTel Collector +
+> Prometheus + Tempo + Loki + Grafana via ArgoCD. Detalhes em [`docs/observabilidade.md`](docs/observabilidade.md).
 
 ---
 

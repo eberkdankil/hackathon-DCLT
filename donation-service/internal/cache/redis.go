@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/redis/go-redis/extra/redisotel/v9"
 	"github.com/redis/go-redis/v9"
 
 	"donation-service/internal/donation"
@@ -39,7 +40,15 @@ func New(url string, idempotencyTTL time.Duration) (*Redis, error) {
 	opt.ReadTimeout = opTimeout
 	opt.WriteTimeout = opTimeout
 	opt.MaxRetries = 1
-	return &Redis{Client: redis.NewClient(opt), IdempotencyTTL: idempotencyTTL}, nil
+	client := redis.NewClient(opt)
+	// spans e métricas de cada comando Redis
+	if err := redisotel.InstrumentTracing(client); err != nil {
+		return nil, err
+	}
+	if err := redisotel.InstrumentMetrics(client); err != nil {
+		return nil, err
+	}
+	return &Redis{Client: client, IdempotencyTTL: idempotencyTTL}, nil
 }
 
 func (r *Redis) Close() error { return r.Client.Close() }

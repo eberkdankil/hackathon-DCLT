@@ -1,0 +1,35 @@
+# Grafana Tempo: traces distribuídos.
+# Multi-source: chart do repositório oficial + values versionados neste repositório.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: observability-tempo
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  sources:
+    # grafana/tempo foi depreciado: o chart é mantido pela comunidade em grafana-community
+    - repoURL: https://grafana-community.github.io/helm-charts
+      chart: tempo
+      targetRevision: 3.2.2
+      helm:
+        releaseName: tempo
+        valueFiles:
+          - $values/gitops/observability/values/tempo.yaml
+    - repoURL: https://github.com/eberkdankil/hackathon-DCLT.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: observability
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 10
+      backoff: { duration: 15s, factor: 2, maxDuration: 3m }

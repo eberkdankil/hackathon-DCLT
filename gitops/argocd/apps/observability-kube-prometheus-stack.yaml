@@ -1,0 +1,35 @@
+# Prometheus (recebe OTLP), Alertmanager, Grafana, node-exporter e kube-state-metrics.
+# Multi-source: chart do repositório oficial + values versionados neste repositório.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: observability-kube-prometheus-stack
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  sources:
+    - repoURL: https://prometheus-community.github.io/helm-charts
+      chart: kube-prometheus-stack
+      targetRevision: 96.14.0
+      helm:
+        releaseName: kube-prometheus-stack
+        valueFiles:
+          - $values/gitops/observability/values/kube-prometheus-stack.yaml
+    - repoURL: https://github.com/eberkdankil/hackathon-DCLT.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: observability
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true # CRDs do Prometheus Operator são grandes demais para o apply client-side
+    retry:
+      limit: 10
+      backoff: { duration: 15s, factor: 2, maxDuration: 3m }

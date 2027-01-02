@@ -35,6 +35,9 @@ spec:
           ports:
             - name: health
               containerPort: 8090
+          # OpenTelemetry: endpoint do coletor e atributos do ambiente (por overlay)
+          envFrom:
+            - configMapRef: { name: solidarytech-otel, optional: true }
           env:
             - name: WORKER_HEALTH_PORT
               value: "8090"

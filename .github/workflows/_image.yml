@@ -84,6 +84,7 @@ jobs:
           load: true
           push: false
           tags: ${{ steps.name.outputs.image }}:scan
+          build-args: VERSION=${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ inputs.service }}
           cache-to: type=gha,mode=max,scope=${{ inputs.service }}
@@ -147,6 +148,7 @@ jobs:
           context: ${{ inputs.context }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          build-args: VERSION=${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           cache-from: type=gha,scope=${{ inputs.service }}

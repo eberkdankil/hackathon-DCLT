@@ -94,8 +94,9 @@ variable "node_min" {
 }
 
 variable "node_desired" {
-  type    = number
-  default = 2
+  description = "3 nós em dev: ArgoCD + plataforma + observabilidade (Prometheus, Loki, Tempo) + aplicação."
+  type        = number
+  default     = 3
 }
 
 variable "node_max" {

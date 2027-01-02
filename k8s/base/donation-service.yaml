@@ -47,6 +47,9 @@ spec:
           ports:
             - name: http
               containerPort: 8082
+          # OpenTelemetry: endpoint do coletor e atributos do ambiente (por overlay)
+          envFrom:
+            - configMapRef: { name: solidarytech-otel, optional: true }
           env:
             - name: PORT
               value: "8082"

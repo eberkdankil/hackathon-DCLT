@@ -11,6 +11,7 @@ on:
       - gitops/**
       - "*/db/init.sql"
       - local/elasticmq/**
+      - observability/dashboards/**
       - .github/workflows/k8s.yml
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - gitops/**
       - "*/db/init.sql"
       - local/elasticmq/**
+      - observability/dashboards/**
       - .github/workflows/k8s.yml
   workflow_dispatch:
 
@@ -30,6 +32,7 @@ concurrency:
 
 env:
   KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0-alpine@sha256:6b90a5f23d846140ce0194fe050b1995e546eba938f3a6bf10c039dd5e24588f
+  OTELCOL_IMAGE: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
   K8S_VERSION: 1.37.0
   CRD_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 
@@ -50,6 +53,33 @@ jobs:
             kubectl kustomize --load-restrictor LoadRestrictionsNone "k8s/overlays/$overlay" > "rendered/$overlay.yaml"
             echo "$overlay: $(grep -c '^kind:' "rendered/$overlay.yaml") objetos"
           done
+          kubectl kustomize --load-restrictor LoadRestrictionsNone gitops/observability > rendered/observability-config.yaml
+
+      - name: Renderizar charts de observabilidade (mesmos values do ArgoCD)
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo add grafana https://grafana.github.io/helm-charts
+          helm repo add grafana-community https://grafana-community.github.io/helm-charts
+          helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+          helm repo update
+          # as versões são lidas das Applications: CI e ArgoCD nunca divergem
+          version() { grep -A2 "chart: $1$" "gitops/argocd/apps/$2" | awk '/targetRevision/{print $2}'; }
+          V=gitops/observability/values
+          helm template kube-prometheus-stack prometheus-community/kube-prometheus-stack -n observability --kube-version "$K8S_VERSION" \
+            --version "$(version kube-prometheus-stack observability-kube-prometheus-stack.yaml)" -f $V/kube-prometheus-stack.yaml > rendered/kps.yaml
+          helm template tempo grafana-community/tempo -n observability \
+            --version "$(version tempo observability-tempo.yaml)" -f $V/tempo.yaml > rendered/tempo.yaml
+          helm template loki grafana/loki -n observability --kube-version "$K8S_VERSION" \
+            --version "$(version loki observability-loki.yaml)" -f $V/loki.yaml > rendered/loki.yaml
+          helm template otel-collector open-telemetry/opentelemetry-collector -n observability \
+            --version "$(version opentelemetry-collector observability-otel-collector.yaml)" -f $V/otel-collector.yaml > rendered/otel-collector.yaml
+          grep -q 'enableOTLPReceiver: true' rendered/kps.yaml || { echo "::error::Prometheus sem receptor OTLP"; exit 1; }
+
+      - name: Validar config do OTel Collector (binário real)
+        run: |
+          # extrai o relay.yaml do ConfigMap renderizado e valida com o próprio collector
+          awk '/^kind: ConfigMap/,/^---/' rendered/otel-collector.yaml | sed -n '/relay:/,$p' | sed '1d; s/^    //' > collector-config.yaml
+          docker run --rm -v "$PWD:/w" -e MY_POD_IP=127.0.0.1 -e K8S_NODE_NAME=ci "$OTELCOL_IMAGE" validate --config=/w/collector-config.yaml
 
       - name: kubeconform (schemas K8s + CRDs)
         run: |
@@ -57,9 +87,12 @@ jobs:
             docker run --rm -v "$PWD:/w" -w /w "$KUBECONFORM_IMAGE" -strict -summary \
               -kubernetes-version "$K8S_VERSION" -schema-location default -schema-location "$CRD_SCHEMAS" "$@"
           }
-          kubeconform rendered/
-          # o patch do argocd-cm não é um recurso completo
-          kubeconform -ignore-filename-pattern 'bootstrap/' gitops/
+          # charts de terceiros: sem -strict (alguns trazem campos fora do schema publicado)
+          docker run --rm -v "$PWD:/w" -w /w "$KUBECONFORM_IMAGE" -summary -kubernetes-version "$K8S_VERSION" \
+            -schema-location default -schema-location "$CRD_SCHEMAS" rendered/kps.yaml rendered/tempo.yaml rendered/loki.yaml rendered/otel-collector.yaml
+          kubeconform rendered/dev.yaml rendered/local.yaml rendered/observability-config.yaml
+          # patch do argocd-cm e values/kustomization de gitops/observability não são recursos completos
+          kubeconform -ignore-filename-pattern 'bootstrap/|gitops/observability/' gitops/
 
       - name: Imagens sem tag mutável
         run: |

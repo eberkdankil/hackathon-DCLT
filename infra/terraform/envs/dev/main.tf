@@ -123,6 +123,31 @@ resource "aws_secretsmanager_secret_version" "app" {
   secret_string = jsonencode(local.app_config)
 }
 
+# Admin do Grafana (observabilidade): senha aleatória, lida pelo ExternalSecret grafana-admin.
+resource "random_password" "grafana_admin" {
+  length  = 24
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "grafana" {
+  count = var.create_secrets ? 1 : 0
+
+  name                    = "${local.name}/grafana"
+  description             = "Credencial do admin do Grafana (External Secrets Operator)"
+  recovery_window_in_days = var.ephemeral ? 0 : 7
+  tags                    = { Service = "observability" }
+}
+
+resource "aws_secretsmanager_secret_version" "grafana" {
+  count = var.create_secrets ? 1 : 0
+
+  secret_id = aws_secretsmanager_secret.grafana[0].id
+  secret_string = jsonencode({
+    "admin-user"     = "admin"
+    "admin-password" = random_password.grafana_admin.result
+  })
+}
+
 module "finops" {
   source = "../../modules/finops"
   count  = var.enable_budgets ? 1 : 0

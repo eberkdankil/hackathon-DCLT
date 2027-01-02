@@ -7,9 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	"go.opentelemetry.io/otel/trace"
+
 	"donation-service/internal/idgen"
+	"donation-service/internal/telemetry"
 	"donation-service/internal/timing"
 )
 
@@ -70,6 +76,28 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 
 var quietPaths = map[string]bool{"/health": true, "/healthz": true, "/readyz": true, "/status": true}
 
+// IsQuiet indica rotas de health/status (fora dos traces e com log em debug).
+func IsQuiet(path string) bool { return quietPaths[path] }
+
+// labelRoute dá ao span e às métricas HTTP a rota de baixa cardinalidade
+// ("/donations/{id}" em vez de "/donations/123"), que o ServeMux só conhece após o roteamento.
+func labelRoute(r *http.Request) string {
+	_, route, found := strings.Cut(r.Pattern, " ")
+	if !found {
+		route = r.Pattern
+	}
+	if route == "" {
+		return ""
+	}
+	span := trace.SpanFromContext(r.Context())
+	span.SetName(r.Method + " " + route)
+	span.SetAttributes(semconv.HTTPRoute(route))
+	if labeler, ok := otelhttp.LabelerFromContext(r.Context()); ok {
+		labeler.Add(semconv.HTTPRoute(route))
+	}
+	return route
+}
+
 // Middleware adiciona X-Request-ID, log de acesso estruturado e recuperação de panic.
 func Middleware(log *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +107,11 @@ func Middleware(log *slog.Logger, next http.Handler) http.Handler {
 			reqID = idgen.NewUUID()
 		}
 		w.Header().Set("X-Request-ID", reqID)
+		// O span HTTP é criado pelo otelhttp (por fora): expõe o trace id para o front/curl
+		// achar a requisição no Grafana Tempo.
+		if traceID := telemetry.TraceID(r.Context()); traceID != "" {
+			w.Header().Set("X-Trace-Id", traceID)
+		}
 		ctx, timings := timing.NewContext(context.WithValue(r.Context(), ctxKey{}, reqID))
 		r = r.WithContext(ctx)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, timing: timings}
@@ -91,18 +124,20 @@ func Middleware(log *slog.Logger, next http.Handler) http.Handler {
 				}
 				rec.status = http.StatusInternalServerError
 			}
+			route := labelRoute(r)
 			level := slog.LevelInfo
 			if quietPaths[r.URL.Path] {
 				level = slog.LevelDebug
 			}
-			log.Log(r.Context(), level, "request",
+			attrs := []any{
 				"method", r.Method,
 				"path", r.URL.Path,
-				"route", r.Pattern,
+				"route", route,
 				"status", rec.status,
-				"duration_ms", float64(time.Since(start).Microseconds())/1000,
+				"duration_ms", float64(time.Since(start).Microseconds()) / 1000,
 				"request_id", reqID,
-			)
+			}
+			log.Log(r.Context(), level, "request", append(attrs, telemetry.LogAttrs(r.Context())...)...)
 		}()
 
 		next.ServeHTTP(rec, r)

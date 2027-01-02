@@ -13,8 +13,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/metric"
 
 	"donation-service/internal/cache"
 	"donation-service/internal/config"
@@ -24,7 +27,11 @@ import (
 	"donation-service/internal/ngo"
 	"donation-service/internal/outbox"
 	"donation-service/internal/queue"
+	"donation-service/internal/telemetry"
 )
+
+// version é preenchida no build (-ldflags "-X main.version=...") — vira service.version.
+var version = "dev"
 
 func main() {
 	_ = godotenv.Load()
@@ -39,13 +46,27 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log := logging.New("donation-service", cfg.LogLevel)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// --- OpenTelemetry (no-op sem OTEL_EXPORTER_OTLP_ENDPOINT) ---
+	otelProviders, err := telemetry.Setup(ctx, "donation-service", version)
+	if err != nil {
+		return fmt.Errorf("configurar OpenTelemetry: %w", err)
+	}
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = otelProviders.Shutdown(flushCtx) // exporta spans/métricas/logs pendentes
+	}()
+
+	log := logging.New("donation-service", cfg.LogLevel, otelProviders.LogHandler)
 	if cfg.DatabaseURL == "" {
 		return errors.New("DATABASE_URL é obrigatória")
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	if otelProviders.Enabled {
+		log.Info("OpenTelemetry habilitado", "endpoint", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
+	}
 
 	// --- PostgreSQL ---
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
@@ -56,6 +77,7 @@ func run() error {
 	poolCfg.MaxConnLifetime = 30 * time.Minute
 	poolCfg.MaxConnIdleTime = 5 * time.Minute
 	poolCfg.ConnConfig.ConnectTimeout = 3 * time.Second
+	poolCfg.ConnConfig.Tracer = otelpgx.NewTracer() // um span por query (com o SQL)
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return fmt.Errorf("criar pool do PostgreSQL: %w", err)
@@ -72,7 +94,33 @@ func run() error {
 	}
 	cancel()
 
-	handler := &donation.Handler{Store: store, Log: log}
+	metrics := telemetry.NewMetrics()
+	metrics.PrimeAPI(ctx)
+	handler := &donation.Handler{Store: store, Log: log, Metrics: metrics}
+
+	// Gauges do outbox: backlog crescendo/envelhecendo = SQS ou relay com problema (alerta na Fase 6).
+	if _, err := telemetry.Meter.Int64ObservableGauge("outbox.pending",
+		metric.WithDescription("Eventos aguardando publicação no SQS"), metric.WithUnit("{event}"),
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			pending, _, err := store.OutboxStats(ctx)
+			if err == nil {
+				o.Observe(pending)
+			}
+			return nil
+		})); err != nil {
+		return err
+	}
+	if _, err := telemetry.Meter.Float64ObservableGauge("outbox.oldest_pending_age",
+		metric.WithDescription("Idade do evento pendente mais antigo"), metric.WithUnit("s"),
+		metric.WithFloat64Callback(func(ctx context.Context, o metric.Float64Observer) error {
+			_, oldest, err := store.OutboxStats(ctx)
+			if err == nil {
+				o.Observe(oldest)
+			}
+			return nil
+		})); err != nil {
+		return err
+	}
 
 	// --- Redis (opcional) ---
 	var rdb *cache.Redis
@@ -122,6 +170,7 @@ func run() error {
 		}
 		relay := outbox.NewRelay(pool, &queue.SQSPublisher{Client: sqsClient, QueueURL: cfg.SQSQueueURL},
 			log, cfg.OutboxInterval, cfg.OutboxBatchSize)
+		relay.Metrics = metrics
 		handler.OnCreated = relay.Notify
 		go func() {
 			defer close(relayDone)
@@ -172,8 +221,10 @@ func run() error {
 	handler.Register(mux)
 
 	srv := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           httpx.Middleware(log, mux),
+		Addr: ":" + cfg.Port,
+		// otelhttp por fora: span e métricas HTTP (http.server.request.duration = base dos SLIs)
+		Handler: otelhttp.NewHandler(httpx.Middleware(log, mux), "donation-service",
+			otelhttp.WithFilter(func(r *http.Request) bool { return !httpx.IsQuiet(r.URL.Path) })),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

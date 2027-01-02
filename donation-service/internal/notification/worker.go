@@ -15,9 +15,17 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"donation-service/internal/donation"
+	"donation-service/internal/telemetry"
 )
+
+var tracer = otel.Tracer("donation-service/worker")
 
 const (
 	processTimeout = 10 * time.Second
@@ -35,6 +43,7 @@ type Worker struct {
 	Dedup     Deduper // opcional
 	RetryBase time.Duration
 	Log       *slog.Logger
+	Metrics   *telemetry.Metrics
 }
 
 func (w *Worker) Run(ctx context.Context) {
@@ -71,13 +80,31 @@ func (w *Worker) process(m types.Message) {
 	defer cancel()
 
 	receiveCount, _ := strconv.Atoi(m.Attributes[string(types.MessageSystemAttributeNameApproximateReceiveCount)])
-	log := w.Log.With("message_id", aws.ToString(m.MessageId), "receive_count", receiveCount)
 
+	// Continua o trace iniciado na requisição HTTP (traceparent nos atributos da mensagem).
+	ctx = telemetry.Extract(ctx, TraceCarrier(m.MessageAttributes))
+	ctx, span := tracer.Start(ctx, "process "+aws.ToString(attrValue(m.MessageAttributes, "event_type")),
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "aws_sqs"),
+			attribute.String("messaging.operation.type", "process"),
+			attribute.String("messaging.message.id", aws.ToString(m.MessageId)),
+			attribute.Int("messaging.sqs.receive_count", receiveCount),
+		))
+	defer span.End()
+
+	log := w.Log.With(append([]any{"message_id", aws.ToString(m.MessageId), "receive_count", receiveCount},
+		telemetry.LogAttrs(ctx)...)...)
+
+	result := "failed"
 	evt, err := ParseEvent([]byte(aws.ToString(m.Body)))
 	if err == nil {
-		err = w.handle(ctx, log, evt)
+		result, err = w.handle(ctx, log, evt)
 	}
+	w.metrics().WorkerEvents.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "falha ao processar evento")
 		delay := RetryDelay(w.RetryBase, receiveCount)
 		log.Warn("falha ao processar mensagem; retornará à fila", "retry_in", delay.String(), "error", err.Error())
 		if _, cerr := w.Client.ChangeMessageVisibility(ctx, &sqs.ChangeMessageVisibilityInput{
@@ -98,14 +125,20 @@ func (w *Worker) process(m types.Message) {
 	}
 }
 
-func (w *Worker) handle(ctx context.Context, log *slog.Logger, evt donation.Event) error {
+// handle devolve o resultado para métricas: processed | duplicate.
+func (w *Worker) handle(ctx context.Context, log *slog.Logger, evt donation.Event) (string, error) {
+	trace.SpanFromContext(ctx).SetAttributes(
+		attribute.String("event.id", evt.EventID),
+		attribute.Int64("donation.id", evt.Donation.ID),
+		attribute.Int64("ngo.id", evt.Donation.NgoID),
+	)
 	if w.Dedup != nil {
 		first, err := w.Dedup.MarkProcessed(ctx, evt.EventID)
 		if err != nil {
 			log.Warn("deduplicação indisponível; processando mesmo assim", "error", err.Error())
 		} else if !first {
 			log.Info("evento duplicado ignorado", "event_id", evt.EventID)
-			return nil
+			return "duplicate", nil
 		}
 	}
 
@@ -116,6 +149,33 @@ func (w *Worker) handle(ctx context.Context, log *slog.Logger, evt donation.Even
 		"ngo_id", evt.Donation.NgoID,
 		"amount", evt.Donation.Amount.String(),
 	)
+	return "processed", nil
+}
+
+var defaultMetrics = telemetry.NewMetrics()
+
+func (w *Worker) metrics() *telemetry.Metrics {
+	if w.Metrics != nil {
+		return w.Metrics
+	}
+	return defaultMetrics
+}
+
+// TraceCarrier extrai traceparent/tracestate/baggage dos atributos da mensagem SQS.
+func TraceCarrier(attrs map[string]types.MessageAttributeValue) map[string]string {
+	carrier := map[string]string{}
+	for _, k := range []string{"traceparent", "tracestate", "baggage"} {
+		if v := attrValue(attrs, k); v != nil {
+			carrier[k] = *v
+		}
+	}
+	return carrier
+}
+
+func attrValue(attrs map[string]types.MessageAttributeValue, key string) *string {
+	if a, ok := attrs[key]; ok && a.StringValue != nil {
+		return a.StringValue
+	}
 	return nil
 }
 

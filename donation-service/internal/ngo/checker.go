@@ -13,8 +13,12 @@ import (
 	"time"
 
 	"github.com/sony/gobreaker/v2"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"donation-service/internal/httpx"
+	"donation-service/internal/telemetry"
 	"donation-service/internal/timing"
 )
 
@@ -44,9 +48,10 @@ func NewChecker(baseURL string, timeout time.Duration, cache ExistsCache, log *s
 	}
 	return &Checker{
 		baseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: timeout},
-		cb:      gobreaker.NewCircuitBreaker[bool](st),
-		cache:   cache,
+		// otelhttp.NewTransport injeta o traceparent: o trace continua dentro do ngo-service
+		client: &http.Client{Timeout: timeout, Transport: otelhttp.NewTransport(http.DefaultTransport)},
+		cb:     gobreaker.NewCircuitBreaker[bool](st),
+		cache:  cache,
 	}
 }
 
@@ -66,6 +71,7 @@ func (c *Checker) Exists(ctx context.Context, id int64) (bool, error) {
 			timing.Track(ctx, "redis", "ngo-cache-error", start)
 		case ok:
 			timing.Track(ctx, "redis", "ngo-cache-hit", start)
+			record(ctx, "cache-hit")
 			return true, nil
 		default:
 			timing.Track(ctx, "redis", "ngo-cache-miss", start)
@@ -75,6 +81,7 @@ func (c *Checker) Exists(ctx context.Context, id int64) (bool, error) {
 	start := time.Now()
 	exists, err := c.cb.Execute(func() (bool, error) { return c.fetch(ctx, id) })
 	timing.Track(ctx, "ngo", describe(exists, err), start)
+	record(ctx, describe(exists, err))
 	if err != nil {
 		return false, err
 	}
@@ -85,6 +92,14 @@ func (c *Checker) Exists(ctx context.Context, id int64) (bool, error) {
 		}
 	}
 	return exists, nil
+}
+
+var validations, _ = telemetry.Meter.Int64Counter("donations.ngo_validations",
+	metric.WithDescription("Validações de ONG por resultado (cache-hit, http-200, http-404, circuit-open...)"),
+	metric.WithUnit("{validation}"))
+
+func record(ctx context.Context, result string) {
+	validations.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
 
 func describe(exists bool, err error) string {

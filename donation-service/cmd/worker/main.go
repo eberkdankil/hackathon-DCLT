@@ -19,7 +19,10 @@ import (
 	"donation-service/internal/logging"
 	"donation-service/internal/notification"
 	"donation-service/internal/queue"
+	"donation-service/internal/telemetry"
 )
+
+var version = "dev"
 
 func main() {
 	_ = godotenv.Load()
@@ -34,20 +37,33 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log := logging.New("donation-worker", cfg.LogLevel)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	otelProviders, err := telemetry.Setup(ctx, "donation-worker", version)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = otelProviders.Shutdown(flushCtx)
+	}()
+
+	log := logging.New("donation-worker", cfg.LogLevel, otelProviders.LogHandler)
 	if cfg.SQSQueueURL == "" {
 		return errors.New("AWS_SQS_URL é obrigatória")
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	client, err := queue.NewSQSClient(ctx, cfg.AWSRegion)
 	if err != nil {
 		return err
 	}
 
-	w := &notification.Worker{Client: client, QueueURL: cfg.SQSQueueURL, RetryBase: cfg.WorkerRetryBase, Log: log}
+	metrics := telemetry.NewMetrics()
+	metrics.PrimeWorker(ctx)
+	w := &notification.Worker{Client: client, QueueURL: cfg.SQSQueueURL, RetryBase: cfg.WorkerRetryBase,
+		Log: log, Metrics: metrics}
 	if cfg.RedisURL != "" {
 		rdb, err := cache.New(cfg.RedisURL, cfg.IdempotencyTTL)
 		if err != nil {

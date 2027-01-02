@@ -6,6 +6,8 @@ import os
 import sys
 from datetime import UTC, datetime
 
+from telemetry import current_trace_ids
+
 _RESERVED = set(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
 
 
@@ -25,6 +27,9 @@ class JsonFormatter(logging.Formatter):
         for key, value in record.__dict__.items():
             if key not in _RESERVED and not key.startswith("_"):
                 payload[key] = value
+        trace_id, span_id = current_trace_ids()
+        if trace_id:
+            payload["trace_id"], payload["span_id"] = trace_id, span_id
         if record.exc_info:
             payload["exc_info"] = self.formatException(record.exc_info)
         return json.dumps(payload, default=str, ensure_ascii=False)

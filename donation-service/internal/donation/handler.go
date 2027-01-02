@@ -8,9 +8,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"donation-service/internal/httpx"
+	"donation-service/internal/telemetry"
 	"donation-service/internal/timing"
 )
 
@@ -27,7 +32,17 @@ type Handler struct {
 	NGOs        NGOChecker       // opcional (ngo-service)
 	Processed   ProcessedLookup  // opcional (Redis): rastreia o worker
 	OnCreated   func()           // opcional: acorda o relay do outbox
+	Metrics     *telemetry.Metrics
 	Log         *slog.Logger
+}
+
+var defaultMetrics = sync.OnceValue(telemetry.NewMetrics)
+
+func (h *Handler) metrics() *telemetry.Metrics {
+	if h.Metrics != nil {
+		return h.Metrics
+	}
+	return defaultMetrics() // instrumentos globais: no-op sem provider configurado
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -38,7 +53,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 }
 
 func (h *Handler) logger(ctx context.Context) *slog.Logger {
-	return h.Log.With("request_id", httpx.RequestIDFrom(ctx))
+	return h.Log.With(append([]any{"request_id", httpx.RequestIDFrom(ctx)}, telemetry.LogAttrs(ctx)...)...)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +88,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 			log.Warn("cache de idempotência indisponível; seguindo com o banco", "error", err.Error())
 		case cached != nil:
 			timing.Track(ctx, "redis", "idempotency-hit", start)
+			h.metrics().IdempotentReplays.Add(ctx, 1, metric.WithAttributes(attribute.String("source", "cache")))
 			h.replay(w, req, *cached)
 			return
 		default:
@@ -80,15 +96,19 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	validation := "disabled"
 	if h.NGOs != nil {
 		exists, err := h.NGOs.Exists(ctx, req.NgoID)
 		switch {
 		case err != nil:
 			// Fail-open: o hot path não pode cair porque o ngo-service caiu.
+			validation = "fail-open"
 			log.Warn("não foi possível validar a ONG; aceitando doação (fail-open)", "ngo_id", req.NgoID, "error", err.Error())
 		case !exists:
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "Dados inválidos", map[string]string{"ngo_id": "ONG não encontrada"})
 			return
+		default:
+			validation = "ok"
 		}
 	}
 
@@ -116,10 +136,15 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !created {
+		h.metrics().IdempotentReplays.Add(ctx, 1, metric.WithAttributes(attribute.String("source", "database")))
 		h.replay(w, req, d)
 		return
 	}
 
+	h.metrics().DonationsCreated.Add(ctx, 1, metric.WithAttributes(attribute.String("ngo_validation", validation)))
+	if amount, err := strconv.ParseFloat(d.Amount.String(), 64); err == nil {
+		h.metrics().DonationAmount.Add(ctx, amount)
+	}
 	if h.OnCreated != nil {
 		h.OnCreated()
 	}

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import psycopg2
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request
+from opentelemetry import metrics
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import PoolError, ThreadedConnectionPool
 from werkzeug.exceptions import HTTPException
@@ -17,6 +18,7 @@ import server_timing
 from cache import build_cache
 from logging_config import configure_logging
 from server_timing import record
+from telemetry import current_trace_ids, setup_telemetry
 from validation import validate_ngo
 
 log = logging.getLogger("ngo-service")
@@ -33,7 +35,11 @@ def build_pool():
     if not dsn:
         raise RuntimeError("DATABASE_URL não definida")
     # minconn=0: o processo sobe mesmo com o banco fora; o /readyz reporta o estado.
-    return ThreadedConnectionPool(0, int(os.getenv("DB_MAX_CONNS", "10")), dsn=dsn, connect_timeout=3)
+    # cursor_factory na conexão (e não em cada conn.cursor()): assim o instrumentador do
+    # OpenTelemetry consegue envolvê-lo e cada query vira um span.
+    return ThreadedConnectionPool(
+        0, int(os.getenv("DB_MAX_CONNS", "10")), dsn=dsn, connect_timeout=3, cursor_factory=RealDictCursor
+    )
 
 
 def ngo_key(ngo_id):
@@ -61,6 +67,12 @@ def create_app(pool=None, cache=None):
     app = Flask(__name__)
     app.json.ensure_ascii = False
     app.json.sort_keys = False
+
+    # antes do pool: o Psycopg2Instrumentor precisa envolver o psycopg2.connect
+    setup_telemetry(app, "ngo-service", instrument=("psycopg2", "redis"))
+    ngos_created = metrics.get_meter("ngo-service").create_counter(
+        "ngos.created", unit="{ngo}", description="ONGs cadastradas"
+    )
 
     pool = pool if pool is not None else build_pool()
     cache = cache if cache is not None else build_cache(os.getenv("REDIS_URL"))
@@ -109,6 +121,9 @@ def create_app(pool=None, cache=None):
     @app.after_request
     def _finish(response):
         response.headers["X-Request-ID"] = g.get("request_id", "")
+        trace_id, _ = current_trace_ids()
+        if trace_id:
+            response.headers["X-Trace-Id"] = trace_id
         if timings := server_timing.header():
             response.headers["Server-Timing"] = timings
         level = logging.DEBUG if request.path in QUIET_PATHS else logging.INFO
@@ -174,7 +189,7 @@ def create_app(pool=None, cache=None):
 
         start = time.perf_counter()
         try:
-            with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            with connection() as conn, conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO ngos (name, email, cause, city) VALUES (%s, %s, %s, %s) RETURNING *",
                     (clean["name"], clean["email"], clean["cause"], clean["city"]),
@@ -190,6 +205,7 @@ def create_app(pool=None, cache=None):
             start = time.perf_counter()
             cache.delete(LIST_KEY)
             record("redis", "cache-invalidate", start)
+        ngos_created.add(1, {"cause": ngo["cause"]})
         log.info("ONG criada", extra={"ngo_id": ngo["id"], "request_id": g.request_id})
         return jsonify(ngo), 201
 
@@ -208,7 +224,7 @@ def create_app(pool=None, cache=None):
             return jsonify(cached), 200
 
         start = time.perf_counter()
-        with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT * FROM ngos WHERE (%s = 0 OR id < %s) ORDER BY id DESC LIMIT %s",
                 (before, before, limit),
@@ -229,7 +245,7 @@ def create_app(pool=None, cache=None):
             return jsonify(cached), 200
 
         start = time.perf_counter()
-        with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM ngos WHERE id = %s", (ngo_id,))
             row = cur.fetchone()
         record("postgres", "select", start)

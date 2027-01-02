@@ -36,3 +36,7 @@ CREATE INDEX IF NOT EXISTS idx_donation_outbox_pending
 ALTER TABLE donation_outbox ADD COLUMN IF NOT EXISTS donation_id BIGINT;
 UPDATE donation_outbox SET donation_id = (payload->'donation'->>'id')::bigint WHERE donation_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_donation_outbox_donation_id ON donation_outbox (donation_id);
+
+-- Observabilidade: contexto W3C do trace da requisição que criou o evento. O relay o usa
+-- para que publicação e consumo apareçam no mesmo trace (Grafana Tempo).
+ALTER TABLE donation_outbox ADD COLUMN IF NOT EXISTS trace_context JSONB;

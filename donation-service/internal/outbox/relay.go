@@ -7,11 +7,19 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
+	"donation-service/internal/telemetry"
 )
 
 const (
@@ -27,6 +35,11 @@ type Message struct {
 	EventType string
 	Payload   []byte
 	Attempts  int
+	// TraceContext: contexto W3C da requisição que criou o evento (gravado no outbox).
+	TraceContext map[string]string
+	// PublishContext: contexto do span de publicação — vai nos atributos da mensagem SQS
+	// para o worker continuar o mesmo trace.
+	PublishContext map[string]string
 }
 
 // Publisher publica um lote. failed mapeia Message.ID -> erro das mensagens que falharam;
@@ -42,7 +55,10 @@ type Relay struct {
 	interval  time.Duration
 	batchSize int
 	wake      chan struct{}
+	Metrics   *telemetry.Metrics
 }
+
+var tracer = otel.Tracer("donation-service/outbox")
 
 func NewRelay(pool *pgxpool.Pool, pub Publisher, log *slog.Logger, interval time.Duration, batchSize int) *Relay {
 	return &Relay{
@@ -52,6 +68,7 @@ func NewRelay(pool *pgxpool.Pool, pub Publisher, log *slog.Logger, interval time
 		interval:  interval,
 		batchSize: batchSize,
 		wake:      make(chan struct{}, 1),
+		Metrics:   telemetry.NewMetrics(),
 	}
 }
 
@@ -107,7 +124,7 @@ func (r *Relay) processBatch(ctx context.Context) (int, error) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx,
-		`SELECT id, event_id::text, event_type, payload::text, attempts
+		`SELECT id, event_id::text, event_type, payload::text, attempts, COALESCE(trace_context::text, '{}')
 		 FROM donation_outbox
 		 WHERE published_at IS NULL AND next_attempt_at <= now()
 		 ORDER BY id
@@ -118,9 +135,10 @@ func (r *Relay) processBatch(ctx context.Context) (int, error) {
 	}
 	msgs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
 		var m Message
-		var payload string
-		err := row.Scan(&m.ID, &m.EventID, &m.EventType, &payload, &m.Attempts)
+		var payload, traceCtx string
+		err := row.Scan(&m.ID, &m.EventID, &m.EventType, &payload, &m.Attempts, &traceCtx)
 		m.Payload = []byte(payload)
+		_ = json.Unmarshal([]byte(traceCtx), &m.TraceContext) // contexto ausente/inválido: trace novo
 		return m, err
 	})
 	if err != nil {
@@ -130,20 +148,43 @@ func (r *Relay) processBatch(ctx context.Context) (int, error) {
 		return 0, tx.Commit(ctx)
 	}
 
+	// Um span de publicação por evento, filho da requisição que criou a doação: no Tempo,
+	// o trace mostra HTTP → Postgres → (assíncrono) publish → process no worker.
+	spans := make([]trace.Span, len(msgs))
+	for i := range msgs {
+		parent := telemetry.Extract(context.Background(), msgs[i].TraceContext)
+		spanCtx, span := tracer.Start(parent, "outbox publish "+msgs[i].EventType,
+			trace.WithSpanKind(trace.SpanKindProducer),
+			trace.WithAttributes(
+				attribute.String("messaging.system", "aws_sqs"),
+				attribute.String("messaging.operation.type", "publish"),
+				attribute.String("event.id", msgs[i].EventID),
+				attribute.Int("outbox.attempt", msgs[i].Attempts+1),
+			))
+		msgs[i].PublishContext = telemetry.Inject(spanCtx)
+		spans[i] = span
+	}
+
 	pubCtx, cancel := context.WithTimeout(ctx, publishTimeout)
 	failed, batchErr := r.pub.PublishBatch(pubCtx, msgs)
 	cancel()
 
 	published := make([]int64, 0, len(msgs))
-	for _, m := range msgs {
+	for i, m := range msgs {
 		ferr := batchErr
 		if ferr == nil {
 			ferr = failed[m.ID]
 		}
 		if ferr == nil {
+			r.Metrics.OutboxPublish.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "ok")))
+			spans[i].End()
 			published = append(published, m.ID)
 			continue
 		}
+		r.Metrics.OutboxPublish.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "error")))
+		spans[i].RecordError(ferr)
+		spans[i].SetStatus(codes.Error, "falha ao publicar no SQS")
+		spans[i].End()
 		delay := Backoff(m.Attempts + 1)
 		r.log.Warn("falha ao publicar evento; nova tentativa agendada",
 			"outbox_id", m.ID, "event_id", m.EventID, "attempt", m.Attempts+1,

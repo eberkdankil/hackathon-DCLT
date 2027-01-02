@@ -25,3 +25,11 @@ images:
   - name: solidarytech-web
     newName: ghcr.io/eberkdankil/solidarytech-web
     newTag: main
+
+# Telemetria → OTel Collector do namespace observability (gitops/observability)
+configMapGenerator:
+  - name: solidarytech-otel
+    literals:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.observability.svc.cluster.local:4318
+      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=dev
+      - OTEL_SEMCONV_STABILITY_OPT_IN=http

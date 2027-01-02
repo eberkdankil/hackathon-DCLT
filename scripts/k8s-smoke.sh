@@ -61,6 +61,34 @@ curl -fsS -X POST "$G/api/volunteer/volunteers" -H 'Content-Type: application/js
   -d "{\"name\":\"Voluntario K8s\",\"email\":\"k8s-$KEY@teste.org\",\"ngo_id\":$NGO_ID}" >/dev/null && pass "POST voluntário"
 grep -q "k8s-$KEY" <<<"$(curl -fsS "$G/api/volunteer/volunteers/$NGO_ID")" && pass "GET voluntários (Query no GSI)" || fail "voluntário não listado"
 
+if [ -n "${LGTM_URL:-}" ]; then
+  step "Observabilidade (OpenTelemetry → Tempo/Prometheus/Loki)"
+  TRACE_ID=$(grep -i '^x-trace-id:' "$HDRS" | awk '{print $2}' | tr -d '\r')
+  [ -n "$TRACE_ID" ] && pass "X-Trace-Id devolvido pela API ($TRACE_ID)" || fail "resposta sem X-Trace-Id"
+  # O ponto central: o MESMO trace atravessa a parte assíncrona (API → outbox → SQS → worker).
+  # (o ngo-service só aparece quando a ONG não está no cache do Redis.)
+  SERVICES=""
+  for _ in $(seq 1 30); do
+    TRACE=$(curl -fs "$LGTM_URL/api/datasources/proxy/uid/tempo/api/traces/$TRACE_ID" -H 'Accept: application/json' || true)
+    [ -n "$TRACE" ] || TRACE='{}'
+    SERVICES=$(jq -r '[.batches[]?.resource.attributes[]? | select(.key=="service.name") | .value.stringValue] | unique | join(",")' <<<"$TRACE" 2>/dev/null) || SERVICES=""
+    grep -q "donation-worker" <<<"$SERVICES" && break
+    sleep 2
+  done
+  if grep -q "donation-service" <<<"$SERVICES" && grep -q "donation-worker" <<<"$SERVICES"; then
+    pass "trace distribuído no Tempo atravessa o fluxo assíncrono: $SERVICES"
+  else
+    fail "trace incompleto no Tempo (serviços: ${SERVICES:-nenhum})"
+  fi
+  METRIC=$(curl -fs -G "$LGTM_URL/api/datasources/proxy/uid/prometheus/api/v1/query" \
+    --data-urlencode 'query=sum(donations_created_total)' | jq -r '.data.result[0].value[1] // "0"')
+  [ "${METRIC%.*}" -ge 1 ] && pass "métrica de negócio no Prometheus (donations_created_total = $METRIC)" || fail "métricas ausentes"
+  LOGS=$(curl -fs -G "$LGTM_URL/api/datasources/proxy/uid/loki/loki/api/v1/query_range" \
+    --data-urlencode "query={service_name=~\".+\"} | trace_id=\"$TRACE_ID\"" --data-urlencode "since=15m" |
+    jq '[.data.result[].stream.service_name] | unique | length')
+  [ "${LOGS:-0}" -ge 2 ] && pass "logs de $LOGS serviços correlacionados pelo trace_id no Loki" || fail "logs não correlacionados ($LOGS)"
+fi
+
 step "NetworkPolicies (default deny)"
 # Permitido: web → ngo-service
 kubectl -n "$NS" exec deploy/web -- wget -q -T 3 -O /dev/null \

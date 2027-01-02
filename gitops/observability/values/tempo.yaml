@@ -1,0 +1,21 @@
+# Grafana Tempo (single binary): armazena os traces recebidos do OTel Collector.
+fullnameOverride: tempo
+
+tempo:
+  retention: 24h # ambiente efêmero
+  receivers:
+    otlp:
+      protocols:
+        grpc: { endpoint: "0.0.0.0:4317" }
+        http: { endpoint: "0.0.0.0:4318" }
+  # Gera métricas a partir dos spans (mapa de serviços no Grafana) via remote write
+  metricsGenerator:
+    enabled: true
+    remoteWriteUrl: http://kps-prometheus.observability.svc.cluster.local:9090/api/v1/write
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 1Gi }
+
+# Sem EBS CSI no dev efêmero: dados em emptyDir (traces vivem só durante a sessão)
+persistence:
+  enabled: false

@@ -1,0 +1,13 @@
+# Provisiona os dashboards da SolidaryTech no Grafana do otel-lgtm (docker-compose).
+# Após rodar observability/dashboards/generate.py, o Grafana recarrega em até 10s
+# (em bind mount do Windows, se não recarregar: docker compose restart lgtm).
+apiVersion: 1
+providers:
+  - name: SolidaryTech
+    folder: SolidaryTech
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/solidarytech-dashboards

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"donation-service/internal/idgen"
+	"donation-service/internal/telemetry"
 )
 
 const selectCols = "id, ngo_id, amount::text, donor_name, status, created_at"
@@ -73,9 +74,15 @@ func (s *PostgresStore) Create(ctx context.Context, req CreateRequest, key strin
 	if err != nil {
 		return Donation{}, false, fmt.Errorf("serializar evento: %w", err)
 	}
+	// O contexto do trace vai junto com o evento: o relay (assíncrono) continua o mesmo trace.
+	traceCtx, err := json.Marshal(telemetry.Inject(ctx))
+	if err != nil {
+		return Donation{}, false, fmt.Errorf("serializar contexto de trace: %w", err)
+	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO donation_outbox (event_id, event_type, payload, donation_id) VALUES ($1::uuid, $2, $3::jsonb, $4)`,
-		evt.EventID, evt.EventType, string(payload), d.ID); err != nil {
+		`INSERT INTO donation_outbox (event_id, event_type, payload, donation_id, trace_context)
+		 VALUES ($1::uuid, $2, $3::jsonb, $4, $5::jsonb)`,
+		evt.EventID, evt.EventType, string(payload), d.ID, string(traceCtx)); err != nil {
 		return Donation{}, false, fmt.Errorf("inserir outbox: %w", err)
 	}
 

@@ -1,0 +1,111 @@
+# kube-prometheus-stack: Prometheus (recebe métricas por OTLP), Alertmanager, Grafana,
+# node-exporter e kube-state-metrics. Dimensionado para o dev efêmero (2–3 × t3.medium).
+fullnameOverride: kps
+
+crds:
+  enabled: true
+
+# Componentes do control plane gerenciados pelo EKS: não são acessíveis para scrape
+# (evita alvos "down" e alertas falsos).
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeEtcd: { enabled: false }
+kubeProxy: { enabled: false }
+
+prometheus:
+  prometheusSpec:
+    # Métricas das aplicações chegam via OTel Collector → OTLP (sem scrape nos pods).
+    enableOTLPReceiver: true
+    # Tempo metrics-generator (service graph / span metrics) usa remote write.
+    enableRemoteWriteReceiver: true
+    otlp:
+      keepIdentifyingResourceAttributes: true
+      promoteResourceAttributes:
+        - service.name
+        - service.instance.id
+        - service.version
+        - deployment.environment
+        - k8s.namespace.name
+        - k8s.pod.name
+        - k8s.node.name
+    retention: 2d # ambiente efêmero
+    # SLOs/alertas (Fase 6) e monitores de qualquer namespace, sem exigir labels do Helm
+    ruleSelectorNilUsesHelmValues: false
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 100m, memory: 512Mi }
+      limits: { memory: 1536Mi }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 128Mi }
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+kube-state-metrics:
+  resources:
+    requests: { cpu: 10m, memory: 48Mi }
+    limits: { memory: 192Mi }
+
+prometheus-node-exporter:
+  resources:
+    requests: { cpu: 10m, memory: 24Mi }
+    limits: { memory: 64Mi }
+
+grafana:
+  fullnameOverride: grafana
+  # Senha gerada pelo Terraform no Secrets Manager → ExternalSecret "grafana-admin"
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  resources:
+    requests: { cpu: 20m, memory: 128Mi }
+    limits: { memory: 384Mi }
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: observability
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+  # Mesmos UIDs do ambiente local (otel-lgtm): os dashboards versionados funcionam nos dois.
+  additionalDataSources:
+    - name: Tempo
+      uid: tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.observability.svc.cluster.local:3200
+      jsonData:
+        tracesToLogsV2:
+          datasourceUid: loki
+          filterByTraceID: true
+          spanStartTimeShift: "-5m"
+          spanEndTimeShift: "5m"
+        tracesToMetrics:
+          datasourceUid: prometheus
+        serviceMap:
+          datasourceUid: prometheus
+        nodeGraph:
+          enabled: true
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.observability.svc.cluster.local:3100
+      jsonData:
+        derivedFields:
+          # trace_id vem como structured metadata (logs OTLP) → link para o trace no Tempo
+          - name: trace_id
+            matcherType: label
+            matcherRegex: trace_id
+            datasourceUid: tempo
+            url: "$${__value.raw}"

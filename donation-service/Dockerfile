@@ -15,8 +15,10 @@ RUN --mount=type=secret,id=extra_ca \
     go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/donation-service ./cmd/api && \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/donation-worker ./cmd/worker
+# VERSION (sha do commit, passado pelo CI) vira service.version nos traces e métricas
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/donation-service ./cmd/api && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/donation-worker ./cmd/worker
 
 # ---------- runtime: distroless, sem shell, usuário não-root ----------
 FROM gcr.io/distroless/static-debian12:nonroot
