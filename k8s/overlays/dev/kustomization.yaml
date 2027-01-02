@@ -15,14 +15,13 @@ images:
     newTag: sha-af3c45f
   - name: solidarytech-donation
     newName: ghcr.io/eberkdankil/solidarytech-donation
-    newTag: sha-af3c45f
+    newTag: sha-cc1151e
   - name: solidarytech-volunteer
     newName: ghcr.io/eberkdankil/solidarytech-volunteer
     newTag: sha-af3c45f
   - name: solidarytech-web
     newName: ghcr.io/eberkdankil/solidarytech-web
-    newTag: sha-af3c45f
-
+    newTag: sha-cc1151e
 # Telemetria → OTel Collector do namespace observability (gitops/observability)
 configMapGenerator:
   - name: solidarytech-otel
