@@ -30,6 +30,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # apk upgrade: aplica correções publicadas depois da imagem base.
 # pip removido: não é necessário em runtime e concentra CVEs.
 # home criado: o gunicorn 25+ grava o socket do control server em $HOME.
+# muda a cada build do CI: força o apk upgrade abaixo a rodar de novo (sem cache velho)
+ARG APK_REFRESH=local
 RUN apk upgrade --no-cache && \
     python -m pip uninstall -y pip && \
     adduser -D -u 10001 -s /sbin/nologin app

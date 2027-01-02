@@ -84,7 +84,11 @@ jobs:
           load: true
           push: false
           tags: ${{ steps.name.outputs.image }}:scan
-          build-args: VERSION=${{ github.sha }}
+          # APK_REFRESH muda a cada execução: invalida só a camada do `apk upgrade`, senão o
+          # cache do GHA reaproveita pacotes antigos e o Trivy barra CVEs já corrigidas.
+          build-args: |
+            VERSION=${{ github.sha }}
+            APK_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ inputs.service }}
           cache-to: type=gha,mode=max,scope=${{ inputs.service }}
@@ -148,7 +152,11 @@ jobs:
           context: ${{ inputs.context }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          build-args: VERSION=${{ github.sha }}
+          # APK_REFRESH muda a cada execução: invalida só a camada do `apk upgrade`, senão o
+          # cache do GHA reaproveita pacotes antigos e o Trivy barra CVEs já corrigidas.
+          build-args: |
+            VERSION=${{ github.sha }}
+            APK_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           cache-from: type=gha,scope=${{ inputs.service }}

@@ -22,6 +22,8 @@ FROM nginxinc/nginx-unprivileged:1.31-alpine
 # A imagem oficial costuma atrasar correções do Alpine: atualiza os pacotes
 # e remove o curl (não usado em runtime). Depois volta ao usuário sem privilégios.
 USER root
+# muda a cada build do CI: força o apk upgrade abaixo a rodar de novo (sem cache velho)
+ARG APK_REFRESH=local
 RUN apk upgrade --no-cache && \
     apk del --no-cache curl
 USER 101

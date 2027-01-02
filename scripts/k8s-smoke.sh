@@ -1,18 +1,48 @@
 #!/usr/bin/env bash
 # Smoke test da plataforma rodando em Kubernetes (kind ou EKS).
 #   --apply  aplica antes o overlay local (usado pelo kind-up.sh)
+#   --eks    testa pelo ALB público (endereço lido do Ingress) e valida a observabilidade
+#            no Grafana do cluster (port-forward + senha do Secret grafana-admin)
+#
+# Variáveis opcionais: SMOKE_URL (testa por essa URL em vez de port-forward no svc/web),
+# LGTM_URL + GRAFANA_AUTH="usuário:senha" (checagens de observabilidade).
 #
 # Verifica: migração, rollouts, fluxo completo de doação pelo gateway (Server-Timing,
-# outbox → fila → worker), voluntários (Query no GSI) e as NetworkPolicies (default deny).
+# outbox → fila → worker), voluntários (Query no GSI), telemetria e as NetworkPolicies.
 set -euo pipefail
 
 NS=solidarytech
 PORT=18080
-G="http://127.0.0.1:$PORT"
+PIDS=()
+cleanup() {
+  local p
+  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+}
+trap cleanup EXIT
 
 pass() { echo "  [OK]   $1"; }
 fail() { echo "  [FAIL] $1"; exit 1; }
 step() { printf '\n▶ %s\n' "$1"; }
+for bin in kubectl curl jq; do
+  command -v "$bin" >/dev/null 2>&1 ||
+    fail "falta '$bin' no PATH (jq no Windows: winget install jqlang.jq e reabra o terminal)"
+done
+
+# curl no Grafana, com usuário/senha quando houver (o do EKS não aceita anônimo)
+gcurl() { curl -fs ${GRAFANA_AUTH:+-u "$GRAFANA_AUTH"} "$@"; }
+
+if [ "${1:-}" = "--eks" ]; then
+  HOST=$(kubectl -n "$NS" get ingress web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+  [ -n "$HOST" ] || fail "Ingress web ainda sem endereço do ALB"
+  SMOKE_URL="http://$HOST"
+  GRAFANA_AUTH="$(kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-user}' | base64 -d):$(
+    kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)"
+  kubectl -n observability port-forward svc/grafana 13000:80 >/tmp/pf-grafana.log 2>&1 &
+  PIDS+=($!)
+  LGTM_URL="http://127.0.0.1:13000"
+  for _ in $(seq 1 20); do gcurl "$LGTM_URL/api/health" >/dev/null 2>&1 && break; sleep 1; done
+  echo "EKS: site em $SMOKE_URL · Grafana via port-forward"
+fi
 
 if [ "${1:-}" = "--apply" ]; then
   step "Aplicando k8s/overlays/local"
@@ -30,11 +60,16 @@ for d in ngo-service donation-service donation-worker volunteer-service web; do
 done
 
 step "Fluxo pelo gateway (web → serviços)"
-kubectl -n "$NS" port-forward svc/web "$PORT:80" >/tmp/port-forward.log 2>&1 &
-PF=$!
-trap 'kill $PF 2>/dev/null || true' EXIT
-for _ in $(seq 1 20); do curl -fs "$G/healthz" >/dev/null 2>&1 && break; sleep 1; done
-curl -fs "$G/healthz" >/dev/null && pass "web /healthz" || fail "web inacessível"
+if [ -n "${SMOKE_URL:-}" ]; then
+  G="${SMOKE_URL%/}"
+else
+  G="http://127.0.0.1:$PORT"
+  kubectl -n "$NS" port-forward svc/web "$PORT:80" >/tmp/port-forward.log 2>&1 &
+  PIDS+=($!)
+fi
+# o DNS de um ALB recém-criado leva alguns minutos para propagar
+for _ in $(seq 1 60); do curl -fs "$G/healthz" >/dev/null 2>&1 && break; sleep 2; done
+curl -fs "$G/healthz" >/dev/null && pass "web /healthz em $G" || fail "web inacessível em $G"
 
 NGOS=$(curl -fsS "$G/api/ngo/ngos")
 NGO_ID=$(jq -r '.[0].id' <<<"$NGOS")
@@ -69,10 +104,11 @@ if [ -n "${LGTM_URL:-}" ]; then
   # (o ngo-service só aparece quando a ONG não está no cache do Redis.)
   SERVICES=""
   for _ in $(seq 1 30); do
-    TRACE=$(curl -fs "$LGTM_URL/api/datasources/proxy/uid/tempo/api/traces/$TRACE_ID" -H 'Accept: application/json' || true)
+    TRACE=$(gcurl "$LGTM_URL/api/datasources/proxy/uid/tempo/api/traces/$TRACE_ID" -H 'Accept: application/json' || true)
     [ -n "$TRACE" ] || TRACE='{}'
     SERVICES=$(jq -r '[.batches[]?.resource.attributes[]? | select(.key=="service.name") | .value.stringValue] | unique | join(",")' <<<"$TRACE" 2>/dev/null) || SERVICES=""
-    grep -q "donation-worker" <<<"$SERVICES" && break
+    # espera os DOIS lados: API e worker exportam em lotes e chegam ao Tempo em momentos diferentes
+    grep -q "donation-service" <<<"$SERVICES" && grep -q "donation-worker" <<<"$SERVICES" && break
     sleep 2
   done
   if grep -q "donation-service" <<<"$SERVICES" && grep -q "donation-worker" <<<"$SERVICES"; then
@@ -80,10 +116,10 @@ if [ -n "${LGTM_URL:-}" ]; then
   else
     fail "trace incompleto no Tempo (serviços: ${SERVICES:-nenhum})"
   fi
-  METRIC=$(curl -fs -G "$LGTM_URL/api/datasources/proxy/uid/prometheus/api/v1/query" \
+  METRIC=$(gcurl -G "$LGTM_URL/api/datasources/proxy/uid/prometheus/api/v1/query" \
     --data-urlencode 'query=sum(donations_created_total)' | jq -r '.data.result[0].value[1] // "0"')
   [ "${METRIC%.*}" -ge 1 ] && pass "métrica de negócio no Prometheus (donations_created_total = $METRIC)" || fail "métricas ausentes"
-  LOGS=$(curl -fs -G "$LGTM_URL/api/datasources/proxy/uid/loki/loki/api/v1/query_range" \
+  LOGS=$(gcurl -G "$LGTM_URL/api/datasources/proxy/uid/loki/loki/api/v1/query_range" \
     --data-urlencode "query={service_name=~\".+\"} | trace_id=\"$TRACE_ID\"" --data-urlencode "since=15m" |
     jq '[.data.result[].stream.service_name] | unique | length')
   [ "${LOGS:-0}" -ge 2 ] && pass "logs de $LOGS serviços correlacionados pelo trace_id no Loki" || fail "logs não correlacionados ($LOGS)"
@@ -91,19 +127,24 @@ fi
 
 step "NetworkPolicies (default deny)"
 # Permitido: web → ngo-service
-kubectl -n "$NS" exec deploy/web -- wget -q -T 3 -O /dev/null \
-  http://ngo-service.solidarytech.svc.cluster.local:8081/healthz &&
+kubectl -n "$NS" exec deploy/web -- wget -q -T 3 -O - \
+  http://ngo-service.solidarytech.svc.cluster.local:8081/healthz >/dev/null &&
   pass "web → ngo-service liberado" || fail "web deveria alcançar ngo-service"
-# Bloqueado: um pod qualquer → ngo-service
+# Bloqueado: um pod qualquer → ngo-service (mesma imagem do web: local no kind, GHCR no EKS)
+IMG=$(kubectl -n "$NS" get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')
 OVERRIDES='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":101,"seccompProfile":{"type":"RuntimeDefault"}},
-  "containers":[{"name":"np-test","image":"solidarytech-web:local","command":["wget","-q","-T","3","-O","/dev/null",
+  "containers":[{"name":"np-test","image":"'"$IMG"'","command":["wget","-q","-T","3","-O","-",
   "http://ngo-service.solidarytech.svc.cluster.local:8081/healthz"],
   "securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
-if kubectl -n "$NS" run "np-test-$RANDOM" --image=solidarytech-web:local --restart=Never --rm -i --quiet \
-  --overrides="$OVERRIDES" >/dev/null 2>&1; then
+# Só conta como bloqueio o timeout da conexão: qualquer outra falha do pod (imagem, PSA,
+# argumento errado) daria um falso "bloqueado".
+if NP_OUT=$(kubectl -n "$NS" run "np-test-$RANDOM" --image="$IMG" --restart=Never --rm -i --quiet \
+  --overrides="$OVERRIDES" 2>&1); then
   fail "pod sem permissão alcançou ngo-service (NetworkPolicy não aplicada pelo CNI?)"
+elif grep -qi "timed out" <<<"$NP_OUT"; then
+  pass "pod sem permissão → ngo-service bloqueado (timeout)"
 else
-  pass "pod sem permissão → ngo-service bloqueado"
+  fail "teste de bloqueio inconclusivo: ${NP_OUT:0:200}"
 fi
 
 echo
